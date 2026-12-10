@@ -288,9 +288,7 @@
       row.append(titleSpan, actions);
       conversationList.appendChild(row);
     });
-  }
-
-  function createMessageNode(msg, index, isLastAssistant) {
+  }function createMessageNode(msg, index, isLastAssistant) {
     const row = document.createElement('div');
     row.className = `message-row ${msg.role === 'user' ? 'user' : 'assistant'}${
       msg.isError ? ' error' : ''
@@ -546,9 +544,7 @@
     a.download = `${slug || 'vox-conversation'}.md`;
     a.click();
     URL.revokeObjectURL(url);
-  }
-
-  function stopStreaming() {
+  }function stopStreaming() {
     if (abortController) {
       abortController.abort();
       abortController = null;
@@ -647,328 +643,35 @@
 
       const handleEvent = (rawEvent) => {
         const dataLines = rawEvent
-          .s.createElement('button');
-        cancelBtn.type = 'button';
-        cancelBtn.className = 'edit-btn-cancel';
-        cancelBtn.textContent = 'Cancel';
-        cancelBtn.addEventListener('click', () => {
-          editingMsgIndex = null;
-          renderMessages();
-        });
+          .split('\n')
+          .filter((line) => line.startsWith('data:'))
+          .map((line) => line.slice(5).trimStart());
 
-        const saveBtn = document.createElement('button');
-        saveBtn.type = 'button';
-        saveBtn.className = 'edit-btn-save';
-        saveBtn.textContent = 'Save & Send';
-        saveBtn.addEventListener('click', () => editAndResend(index, ta.value));
+        if (dataLines.length === 0) return;
+        const payload = dataLines.join('\n').trim();
+        if (!payload || payload === '[DONE]') return;
 
-        btns.append(cancelBtn, saveBtn);
-        editBox.append(ta, btns);
-        wrap.appendChild(editBox);
-        row.appendChild(wrap);
-        requestAnimationFrame(() => ta.focus());
-        return row;
-      }
+        let parsed;
+        try {
+          parsed = JSON.parse(payload);
+        } catch {
+          return;
+        }
 
-      const bubble = document.createElement('div');
-      bubble.className = 'message-bubble';
-      bubble.textContent = msg.text;
-      wrap.appendChild(bubble);
+        if (parsed.error) {
+          throw new Error(parsed.error);
+        }
 
-      if (!isStreaming) {
-        const actions = document.createElement('div');
-        actions.className = 'user-msg-actions';
+        const chunk = parsed.text ?? parsed.delta ?? parsed.content ?? '';
+        if (!chunk) return;
 
-        const editBtn = document.createElement('button');
-        editBtn.type = 'button';
-        editBtn.className = 'msg-action-btn';
-        editBtn.textContent = 'Edit';
-        editBtn.addEventListener('click', () => {
-          editingMsgIndex = index;
-          renderMessages();
-        });
-
-        actions.appendChild(editBtn);
-        wrap.appendChild(actions);
-      }
-
-      row.appendChild(wrap);
-      return row;
-    }
-
-    const avatar = document.createElement('div');
-    avatar.className = 'avatar avatar-vox';
-    avatar.textContent = 'V';
-
-    const bodyWrap = document.createElement('div');
-    bodyWrap.className = 'message-body-wrap';
-
-    const bubble = document.createElement('div');
-    bubble.className = 'message-bubble markdown-body';
-
-    if (!msg.text && isStreaming && isLastAssistant) {
-      avatar.classList.add('thinking');
-      bubble.innerHTML = `<div class="typing-dots"><span></span><span></span><span></span></div>`;
-    } else {
-      bubble.innerHTML = renderMarkdown(msg.text);
-    }
-
-    bodyWrap.appendChild(bubble);
-
-    if (msg.text && !(isStreaming && isLastAssistant)) {
-      const actions = document.createElement('div');
-      actions.className = 'message-actions';
-
-      const copyBtn = document.createElement('button');
-      copyBtn.type = 'button';
-      copyBtn.className = 'msg-action-btn';
-      copyBtn.textContent = 'Copy';
-      copyBtn.addEventListener('click', async () => {
-        await navigator.clipboard.writeText(msg.text);
-        copyBtn.textContent = 'Copied!';
-        setTimeout(() => (copyBtn.textContent = 'Copy'), 1500);
-      });
-      actions.appendChild(copyBtn);
-
-      if (isLastAssistant) {
-        const regenBtn = document.createElement('button');
-        regenBtn.type = 'button';
-        regenBtn.className = 'msg-action-btn';
-        regenBtn.textContent = 'Regenerate';
-        regenBtn.addEventListener('click', () => regenerateLastResponse(index));
-        actions.appendChild(regenBtn);
-      }
-
-      bodyWrap.appendChild(actions);
-    }
-
-    row.append(avatar, bodyWrap);
-    return row;
-  }
-
-  function renderMessages() {
-    const conv = getActiveConversation();
-    activeChatTitle.textContent = conv.title;
-    exportChatBtn.disabled = conv.messages.length === 0;
-    messagesList.innerHTML = '';
-
-    if (conv.messages.length === 0) {
-      welcomeScreen.classList.remove('hidden');
-      return;
-    }
-
-    welcomeScreen.classList.add('hidden');
-    conv.messages.forEach((msg, idx) => {
-      const isLastAssistant =
-        msg.role === 'model' && idx === conv.messages.length - 1;
-      messagesList.appendChild(createMessageNode(msg, idx, isLastAssistant));
-    });
-
-    scrollToBottom();
-  }
-
-  function scrollToBottom() {
-    messagesContainer.scrollTop = messagesContainer.scrollHeight;
-  }
-
-  function updateComposerState() {
-    if (isStreaming) {
-      sendBtn.disabled = false;
-      sendBtn.setAttribute('aria-label', 'Stop generating');
-      iconSend.classList.add('hidden');
-      iconStop.classList.remove('hidden');
-    } else {
-      sendBtn.disabled = promptInput.value.trim().length === 0;
-      sendBtn.setAttribute('aria-label', 'Send message');
-      iconSend.classList.remove('hidden');
-      iconStop.classList.add('hidden');
-    }
-  }
-
-  function autoResizeInput() {
-    promptInput.style.height = 'auto';
-    promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
-    updateComposerState();
-  }
-
-  function startNewConversation() {
-    if (isStreaming) stopStreaming();
-    editingMsgIndex = null;
-
-    const current = getActiveConversation();
-    if (current && current.messages.length === 0) {
-      closeMobileSidebar();
-      promptInput.focus();
-      return;
-    }
-
-    const fresh = makeConversation();
-    conversations.unshift(fresh);
-    activeId = fresh.id;
-    saveConversations();
-    renderSidebar();
-    renderMessages();
-    closeMobileSidebar();
-    promptInput.focus();
-  }
-
-  function switchConversation(id) {
-    if (id === activeId) {
-      closeMobileSidebar();
-      return;
-    }
-    if (isStreaming) stopStreaming();
-    editingMsgIndex = null;
-    activeId = id;
-    renderSidebar();
-    renderMessages();
-    closeMobileSidebar();
-  }
-
-  function deleteConversation(id) {
-    if (isStreaming && id === activeId) stopStreaming();
-    conversations = conversations.filter((c) => c.id !== id);
-    if (conversations.length === 0) {
-      conversations = [makeConversation()];
-    }
-    if (!conversations.some((c) => c.id === activeId)) {
-      activeId = conversations[0].id;
-    }
-    saveConversations();
-    renderSidebar();
-    renderMessages();
-  }
-
-  function clearAllConversations() {
-    if (!confirm('Clear all saved conversations? This cannot be undone.')) return;
-    if (isStreaming) stopStreaming();
-    const fresh = makeConversation();
-    conversations = [fresh];
-    activeId = fresh.id;
-    saveConversations();
-    renderSidebar();
-    renderMessages();
-    closeMobileSidebar();
-  }
-
-  function exportActiveConversation() {
-    const conv = getActiveConversation();
-    if (!conv || conv.messages.length === 0) return;
-
-    const lines = [`# ${conv.title}\n`];
-    conv.messages.forEach((m) => {
-      const speaker = m.role === 'user' ? 'You' : 'Vox';
-      lines.push(`## ${speaker}\n\n${m.text}\n`);
-    });
-
-    const blob = new Blob([lines.join('\n')], { type: 'text/markdown;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    const slug = conv.title
-      .toLowerCase()
-      .replace(/[^a-z0-9]+/g, '-')
-      .replace(/^-|-$/g, '');
-    a.href = url;
-    a.download = `${slug || 'vox-conversation'}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
-  }
-
-  function stopStreaming() {
-    abortController?.abort();
-    abortController = null;
-    isStreaming = false;
-    updateComposerState();
-    renderMessages();
-  }
-
-  async function sendMessage(text) {
-    const trimmed = text.trim();
-    if (!trimmed || isStreaming) return;
-
-    editingMsgIndex = null;
-    const conv = getActiveConversation();
-
-    if (conv.messages.length === 0) {
-      conv.title = deriveTitle(trimmed);
-    }
-
-    conv.messages.push({ role: 'user', text: trimmed });
-    conv.updatedAt = Date.now();
-
-    conversations = [conv, ...conversations.filter((c) => c.id !== conv.id)];
-    saveConversations();
-
-    promptInput.value = '';
-    autoResizeInput();
-
-    await streamAssistantReply(conv);
-  }
-
-  async function editAndResend(userIndex, nextText) {
-    const trimmed = nextText.trim();
-    if (!trimmed || isStreaming) return;
-
-    const conv = getActiveConversation();
-    editingMsgIndex = null;
-    conv.messages = conv.messages.slice(0, userIndex);
-    conv.messages.push({ role: 'user', text: trimmed });
-    if (userIndex === 0) {
-      conv.title = deriveTitle(trimmed);
-    }
-    conv.updatedAt = Date.now();
-    saveConversations();
-    await streamAssistantReply(conv);
-  }
-
-  async function regenerateLastResponse(assistantIndex) {
-    if (isStreaming) return;
-    const conv = getActiveConversation();
-    if (assistantIndex < 1) return;
-    conv.messages = conv.messages.slice(0, assistantIndex);
-    saveConversations();
-    await streamAssistantReply(conv);
-  }
-
-  async function streamAssistantReply(conv) {
-    isStreaming = true;
-    updateComposerState();
-
-    const assistantMsg = { role: 'model', text: '', isError: false };
-    conv.messages.push(assistantMsg);
-    renderSidebar();
-    renderMessages();
-
-    abortController = new AbortController();
-
-    try {
-      const payloadMessages = conv.messages
-        .slice(0, -1)
-        .filter((m) => !m.isError)
-        .map((m) => ({ role: m.role, text: m.text }));
-
-      const response = await fetch('/api/chat', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          messages: payloadMessages,
-          model: modelSelect.value,
-          mode: modeSelect.value,
-        }),
-        signal: abortController.signal,
-      });
-
-      if (!response.ok) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Server error (${response.status})`);
-      }
-
-      const reader = response.body.getReader();
-      const decoder = new TextDecoder();
-      let sseBuffer = '';
-
-      const lastBubble = messagesList.lastElementChild?.querySelector('.message-bubble');
-      const lastAvatar = messagesList.lastElementChild?.querySelector('.avatar-vox');
+        assistantMsg.text += chunk;
+        lastAvatar?.classList.remove('thinking');
+        if (lastBubble) {
+          lastBubble.innerHTML = renderMarkdown(assistantMsg.text);
+        }
+        scrollToBottom();
+      };
 
       while (true) {
         const { value, done } = await reader.read();
@@ -979,7 +682,105 @@
         sseBuffer = events.pop() || '';
 
         for (const rawEvent of events) {
-          const dataLine = rawEvent
-            .split('\n')
-            .find((line) => line.startsWith('data: '));
-          if (!dat
+          handleEvent(rawEvent);
+        }
+      }
+
+      if (sseBuffer.trim()) {
+        handleEvent(sseBuffer);
+      }
+    } catch (err) {
+      if (err.name !== 'AbortError') {
+        assistantMsg.isError = true;
+        assistantMsg.text = err.message || 'Something went wrong. Please try again.';
+      }
+    } finally {
+      abortController = null;
+      isStreaming = false;
+
+      if (!assistantMsg.text) {
+        const idx = conv.messages.indexOf(assistantMsg);
+        if (idx !== -1) conv.messages.splice(idx, 1);
+      }
+
+      conv.updatedAt = Date.now();
+      saveConversations();
+      updateComposerState();
+      renderSidebar();
+      renderMessages();
+    }
+  }
+
+  messagesList.addEventListener('click', async (e) => {
+    const btn = e.target.closest('.copy-code-btn');
+    if (!btn) return;
+    await navigator.clipboard.writeText(btn.dataset.code || '');
+    btn.textContent = 'Copied!';
+    setTimeout(() => (btn.textContent = 'Copy'), 1500);
+  });
+
+  welcomeScreen?.addEventListener('click', (e) => {
+    const card = e.target.closest('[data-prompt]');
+    if (card?.dataset.prompt) {
+      sendMessage(card.dataset.prompt);
+    }
+  });
+
+  chatForm.addEventListener('submit', (e) => {
+    e.preventDefault();
+    if (isStreaming) {
+      stopStreaming();
+    } else {
+      sendMessage(promptInput.value);
+    }
+  });
+
+  promptInput.addEventListener('input', autoResizeInput);
+  promptInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault();
+      if (!isStreaming && promptInput.value.trim()) {
+        sendMessage(promptInput.value);
+      }
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.altKey && e.key.toLowerCase() === 'n') {
+      e.preventDefault();
+      startNewConversation();
+    }
+  });
+
+  openSidebarBtn?.addEventListener('click', openMobileSidebar);
+  closeSidebarBtn?.addEventListener('click', closeMobileSidebar);
+  sidebarBackdrop?.addEventListener('click', closeMobileSidebar);
+
+  newChatBtn?.addEventListener('click', startNewConversation);
+  mobileNewChatBtn?.addEventListener('click', startNewConversation);
+  clearAllBtn?.addEventListener('click', clearAllConversations);
+  exportChatBtn?.addEventListener('click', exportActiveConversation);
+
+  searchChatsInput?.addEventListener('input', (e) => {
+    searchQuery = e.target.value;
+    renderSidebar();
+  });
+
+  modeSelect?.addEventListener('change', savePreferences);
+  modelSelect?.addEventListener('change', savePreferences);
+
+  fetch('/api/health')
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (configBanner && data && data.configured === false) {
+        configBanner.classList.remove('hidden');
+      }
+    })
+    .catch(() => {});
+
+  loadPreferences();
+  loadConversations();
+  renderSidebar();
+  renderMessages();
+  autoResizeInput();
+})();
