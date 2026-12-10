@@ -142,8 +142,10 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
     res.flushHeaders?.();
 
     let clientClosed = false;
-    req.on('close', () => {
-      clientClosed = true;
+    res.on('close', () => {
+      if (!res.writableFinished) {
+        clientClosed = true;
+      }
     });
 
     const sendEvent = (payload) => {
