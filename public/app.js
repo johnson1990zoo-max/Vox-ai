@@ -87,7 +87,10 @@
   function saveConversations() {
     const storedConversations = conversations.map((conversation) => ({
       ...conversation,
-      messages: conversation.messages.map(({ mediaUrl, ...message }) => message),
+      messages: conversation.messages.map(({ mediaUrl, ...message }) => ({
+        ...message,
+        ...(mediaUrl ? { mediaUnavailable: true } : {}),
+      })),
     }));
     localStorage.setItem(STORAGE_KEY, JSON.stringify(storedConversations));
   }
@@ -418,6 +421,14 @@
       download.download = msg.projectFilename || 'vox-app.zip';
       download.textContent = `Download project ZIP (${download.download})`;
       bodyWrap.appendChild(download);
+    } else if (msg.mediaUnavailable) {
+      const notice = document.createElement('p');
+      notice.className = 'media-unavailable-notice';
+      notice.textContent =
+        msg.mediaType === 'project'
+          ? 'This download was only available in the previous browser session. Build the project again to download it.'
+          : 'This media preview was only available in the previous browser session. Generate it again to view or download it.';
+      bodyWrap.appendChild(notice);
     }
 
     if (msg.text && !(isStreaming && isLastAssistant)) {
@@ -544,8 +555,19 @@
     closeMobileSidebar();
   }
 
+  function revokeMediaMessages(messages) {
+    messages.forEach((message) => {
+      if (message.mediaUrl?.startsWith('blob:')) {
+        URL.revokeObjectURL(message.mediaUrl);
+        delete message.mediaUrl;
+      }
+    });
+  }
+
   function deleteConversation(id) {
     if (isStreaming && id === activeId) stopStreaming();
+    const deletedConversation = conversations.find((c) => c.id === id);
+    if (deletedConversation) revokeMediaMessages(deletedConversation.messages);
     conversations = conversations.filter((c) => c.id !== id);
     if (conversations.length === 0) {
       conversations = [makeConversation()];
@@ -561,6 +583,9 @@
   function clearAllConversations() {
     if (!confirm('Clear all saved conversations? This cannot be undone.')) return;
     if (isStreaming) stopStreaming();
+    conversations.forEach((conversation) =>
+      revokeMediaMessages(conversation.messages)
+    );
     const fresh = makeConversation();
     conversations = [fresh];
     activeId = fresh.id;
@@ -628,14 +653,15 @@
     updateComposerState();
     renderSidebar();
     renderMessages();
-    abortController = new AbortController();
+    const requestController = new AbortController();
+    abortController = requestController;
 
     try {
       const response = await fetch(`/api/media/${type}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt }),
-        signal: abortController.signal,
+        signal: requestController.signal,
       });
 
       if (!response.ok) {
@@ -685,7 +711,7 @@
         if (eventBuffer.trim()) handleVideoEvent(eventBuffer);
         if (!videoUrl) throw new Error('Video generation ended without a video.');
 
-        const videoResponse = await fetch(videoUrl, { signal: abortController.signal });
+        const videoResponse = await fetch(videoUrl, { signal: requestController.signal });
         if (!videoResponse.ok) {
           const errorData = await videoResponse.json().catch(() => ({}));
           throw new Error(errorData.error || `Video download failed (${videoResponse.status})`);
@@ -701,11 +727,14 @@
         ? 'Generation cancelled.'
         : err.message || 'Media generation failed. Please try again.';
     } finally {
-      abortController = null;
-      isStreaming = false;
+      const ownsRequest = abortController === requestController;
+      if (ownsRequest) {
+        abortController = null;
+        isStreaming = false;
+      }
       conv.updatedAt = Date.now();
       saveConversations();
-      updateComposerState();
+      if (ownsRequest) updateComposerState();
       renderSidebar();
       if (activeId === conv.id) renderMessages();
     }
@@ -737,14 +766,15 @@
     updateComposerState();
     renderSidebar();
     renderMessages();
-    abortController = new AbortController();
+    const requestController = new AbortController();
+    abortController = requestController;
 
     try {
       const response = await fetch('/api/build-app', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt }),
-        signal: abortController.signal,
+        signal: requestController.signal,
       });
 
       if (!response.ok) {
@@ -767,11 +797,14 @@
         ? 'Project generation cancelled.'
         : err.message || 'Project generation failed. Please try again.';
     } finally {
-      abortController = null;
-      isStreaming = false;
+      const ownsRequest = abortController === requestController;
+      if (ownsRequest) {
+        abortController = null;
+        isStreaming = false;
+      }
       conv.updatedAt = Date.now();
       saveConversations();
-      updateComposerState();
+      if (ownsRequest) updateComposerState();
       renderSidebar();
       if (activeId === conv.id) renderMessages();
     }
@@ -806,6 +839,7 @@
 
     const conv = getActiveConversation();
     editingMsgIndex = null;
+    revokeMediaMessages(conv.messages.slice(userIndex));
     conv.messages = conv.messages.slice(0, userIndex);
     conv.messages.push({ role: 'user', text: trimmed });
     if (userIndex === 0) {
@@ -820,6 +854,7 @@
     if (isStreaming) return;
     const conv = getActiveConversation();
     if (assistantIndex < 1) return;
+    revokeMediaMessages(conv.messages.slice(assistantIndex));
     conv.messages = conv.messages.slice(0, assistantIndex);
     saveConversations();
     await streamAssistantReply(conv);
@@ -834,7 +869,8 @@
     renderSidebar();
     renderMessages();
 
-    abortController = new AbortController();
+    const requestController = new AbortController();
+    abortController = requestController;
 
     try {
       const payloadMessages = conv.messages
@@ -850,7 +886,7 @@
           model: modelSelect.value,
           mode: modeSelect.value,
         }),
-        signal: abortController.signal,
+        signal: requestController.signal,
       });
 
       if (!response.ok) {
@@ -919,8 +955,11 @@
         assistantMsg.text = err.message || 'Something went wrong. Please try again.';
       }
     } finally {
-      abortController = null;
-      isStreaming = false;
+      const ownsRequest = abortController === requestController;
+      if (ownsRequest) {
+        abortController = null;
+        isStreaming = false;
+      }
 
       if (!assistantMsg.text) {
         const idx = conv.messages.indexOf(assistantMsg);
@@ -929,9 +968,9 @@
 
       conv.updatedAt = Date.now();
       saveConversations();
-      updateComposerState();
+      if (ownsRequest) updateComposerState();
       renderSidebar();
-      renderMessages();
+      if (activeId === conv.id) renderMessages();
     }
   }
 
@@ -946,6 +985,11 @@
   welcomeScreen?.addEventListener('click', (e) => {
     const card = e.target.closest('[data-prompt]');
     if (card?.dataset.prompt) {
+      const selectedMode = card.dataset.mode;
+      if (selectedMode && modeSelect.querySelector(`option[value="${selectedMode}"]`)) {
+        modeSelect.value = selectedMode;
+        savePreferences();
+      }
       sendMessage(card.dataset.prompt);
     }
   });

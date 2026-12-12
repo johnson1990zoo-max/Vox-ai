@@ -136,6 +136,8 @@ function validateProject(project) {
       typeof file.path !== 'string' ||
       typeof file.content !== 'string' ||
       !file.path ||
+      file.path.endsWith('/') ||
+      Buffer.byteLength(file.path, 'utf8') > 240 ||
       /[\\\0-\x1f\x7f:]/.test(file.path) ||
       path.posix.isAbsolute(file.path) ||
       /^[a-zA-Z]:/.test(file.path) ||
@@ -149,6 +151,15 @@ function validateProject(project) {
 
     if (seenPaths.has(file.path)) {
       throw new Error('The generated project contained duplicate file paths.');
+    }
+    const pathParts = file.path.split('/');
+    for (let index = 1; index < pathParts.length; index += 1) {
+      if (seenPaths.has(pathParts.slice(0, index).join('/'))) {
+        throw new Error('The generated project contained conflicting file and directory paths.');
+      }
+    }
+    if ([...seenPaths].some((existingPath) => existingPath.startsWith(`${file.path}/`))) {
+      throw new Error('The generated project contained conflicting file and directory paths.');
     }
     seenPaths.add(file.path);
 
@@ -185,11 +196,7 @@ function validateProject(project) {
 export const ALLOWED_MODELS = new Set([
   'gemini-2.5-flash',
   'gemini-2.5-flash-lite',
-  'gemini-4-hydrogen',
-  'gemini-4-neon',
-  'gemini-4-carbon',
-  'gemini-3.8-flash',
-  'gemini-3.5-flash-lite',
+  'gemini-2.5-pro',
 ]);
 
 const MODE_INSTRUCTIONS = {
@@ -243,13 +250,15 @@ export function createApp(
 
     if (requests.length >= limit) {
       const retryAfter = Math.ceil((windowMs - (now - requests[0])) / 1000);
+      const name = type === 'project' ? 'Project' : type === 'video' ? 'Video' : 'Image';
+      const period = windowMs >= 24 * 60 * 60 * 1000 ? '24 hours' : 'hour';
       const waitTime =
         retryAfter >= 60 * 60
           ? `${Math.ceil(retryAfter / (60 * 60))} hours`
           : `${Math.ceil(retryAfter / 60)} minutes`;
       res.setHeader('Retry-After', String(retryAfter));
       res.status(429).json({
-        error: `Generation limit reached. Try again in about ${waitTime}.`,
+        error: `${name} generation limit reached (${limit} per ${period}). Try again in about ${waitTime}.`,
       });
       return false;
     }
@@ -505,6 +514,19 @@ Implementation requirements:
         return;
       }
       if (clientClosed) return;
+      if (operation.error) {
+        console.error('[Vox Video Operation Error]', operation.error);
+        const quotaError =
+          Number(operation.error.code) === 429 ||
+          /quota|resource exhausted/i.test(String(operation.error.message || ''));
+        sendEvent({
+          type: 'error',
+          error: quotaError
+            ? 'Gemini video-generation quota reached. Check your Google AI usage and billing limits, then try again.'
+            : 'Google could not complete this video generation. Check your video model access and quota, then try again.',
+        });
+        return;
+      }
 
       const video = operation.response?.generatedVideos?.[0];
       if (!video) {

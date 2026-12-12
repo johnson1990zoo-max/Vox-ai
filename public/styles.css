@@ -160,6 +160,7 @@ html, body {
 .message-row.assistant.error .message-bubble { border-color: rgba(248, 113, 113, 0.45); background: rgba(127, 29, 29, 0.22); color: #fecaca; }
 .generated-image, .generated-video { display: block; width: min(720px, 100%); max-height: 70vh; margin-top: 10px; border: 1px solid var(--border-subtle); border-radius: 14px; object-fit: contain; background: #090b14; }
 .media-download-link { display: inline-block; margin-top: 8px; color: var(--blue); font-size: 0.82rem; }
+.media-unavailable-notice { margin: 8px 0 0; color: var(--text-muted); font-size: 0.82rem; }
 
 .edit-box { width: min(560px, 82vw); display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border-glow); background: var(--bg-elevated); }
 .edit-box textarea { width: 100%; border: none; background: transparent; color: var(--text-primary); font-family: inherit; font-size: 0.94rem; line-height: 1.5; resize: vertical; outline: none; }

@@ -30,6 +30,11 @@ test('media endpoints validate prompts and require a configured API key', async 
   assert.equal(health.configured, false);
   assert.equal(health.mediaGeneration, false);
   assert.equal(health.projectGeneration, false);
+  assert.deepEqual(health.models, [
+    'gemini-2.5-flash',
+    'gemini-2.5-flash-lite',
+    'gemini-2.5-pro',
+  ]);
   assert.equal(typeof health.mediaModels.image, 'string');
   assert.equal(typeof health.mediaModels.video, 'string');
 
@@ -92,6 +97,30 @@ test('chat streams concise replies using bounded recent context and the fast mod
   assert.equal(request.contents[0].parts[0].text.length, 4000);
   assert.equal(request.contents.at(-1).parts[0].text, 'What is 2 + 2?');
   assert.equal(request.config.maxOutputTokens, 2048);
+});
+
+test('chat falls back to the default model for unsupported model IDs', async (t) => {
+  let selectedModel;
+  const ai = {
+    models: {
+      generateContentStream: async ({ model }) => {
+        selectedModel = model;
+        return (async function* () {
+          yield { text: 'Fast answer.' };
+        })();
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  const response = await postJson(`${baseUrl}/api/chat`, {
+    messages: [{ role: 'user', text: 'Hello' }],
+    model: 'gemini-4-hydrogen',
+    mode: 'general',
+  });
+
+  assert.equal(response.status, 200);
+  assert.equal(selectedModel, 'gemini-2.5-flash');
 });
 
 test('image generation returns media and enforces the per-IP limit', async (t) => {
@@ -174,7 +203,33 @@ test('video generation returns a downloadable file and enforces the five-per-IP 
     prompt: 'One more video',
   });
   assert.equal(limited.status, 429);
+  assert.match((await limited.json()).error, /Video generation limit reached \(5 per 24 hours\)/);
   assert.equal(generationCount, 5);
+});
+
+test('video generation reports Google operation failures clearly', async (t) => {
+  const ai = {
+    models: {
+      generateVideos: async () => ({
+        done: true,
+        error: { code: 429, message: 'Video quota exhausted' },
+      }),
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  const response = await postJson(`${baseUrl}/api/media/video`, {
+    prompt: 'A blue bird flying across a lake',
+  });
+  const events = (await response.text())
+    .split('\n\n')
+    .map((chunk) => chunk.match(/^data: (.+)$/m)?.[1])
+    .filter(Boolean)
+    .map((event) => JSON.parse(event));
+
+  assert.equal(response.status, 200);
+  assert.equal(events.at(-1).type, 'error');
+  assert.match(events.at(-1).error, /Gemini video-generation quota reached/);
 });
 
 test('project generation returns a safe ZIP and enforces the per-IP limit', async (t) => {
@@ -255,4 +310,35 @@ test('project generation rejects unsafe generated file paths', async (t) => {
 
   assert.equal(response.status, 502);
   assert.match((await response.json()).error, /invalid or restricted file path/i);
+});
+
+test('project generation rejects conflicting or oversized file paths', async (t) => {
+  for (const invalidPath of ['src', 'src/main.js', 'a'.repeat(241)]) {
+    const ai = {
+      models: {
+        generateContent: async () => ({
+          text: JSON.stringify({
+            name: 'Conflicting Project',
+            files: [
+              { path: 'package.json', content: '{"name":"conflict","scripts":{"dev":"vite"}}' },
+              { path: 'README.md', content: '# Conflict' },
+              { path: 'index.html', content: '<main></main>' },
+              { path: invalidPath, content: 'content' },
+              ...(invalidPath === 'src'
+                ? [{ path: 'src/main.js', content: 'console.log("app")' }]
+                : invalidPath === 'src/main.js'
+                  ? [{ path: 'src', content: 'not a directory' }]
+                  : []),
+            ],
+          }),
+        }),
+      },
+    };
+    const baseUrl = await startTestServer(t, ai);
+    const response = await postJson(`${baseUrl}/api/build-app`, {
+      prompt: 'Build a web app.',
+    });
+
+    assert.equal(response.status, 502);
+  }
 });
