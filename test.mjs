@@ -148,6 +148,43 @@ test('chat falls back to the default model for unsupported model IDs', async (t)
   assert.equal(selectedModel, 'gemini-2.5-flash');
 });
 
+test('chat retries another available model when the selected model returns 404', async (t) => {
+  const attemptedModels = [];
+  const ai = {
+    models: {
+      list: async () => createModelPager(),
+      generateContentStream: async ({ model }) => {
+        attemptedModels.push(model);
+        if (model === 'gemini-2.5-flash') {
+          const error = new Error('Model not found');
+          error.status = 404;
+          throw error;
+        }
+        return (async function* () {
+          yield { text: 'Fallback answer.' };
+        })();
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  const response = await postJson(`${baseUrl}/api/chat`, {
+    messages: [{ role: 'user', text: 'Hello' }],
+    model: 'gemini-2.5-flash',
+    mode: 'general',
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(attemptedModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
+  assert.match(body, /switched to gemini-2\.5-flash-lite/);
+  assert.match(body, /Fallback answer\./);
+
+  const modelsResponse = await fetch(`${baseUrl}/api/models`);
+  const models = await modelsResponse.json();
+  assert.equal(models.models.some(({ id }) => id === 'gemini-2.5-flash'), false);
+});
+
 test('model discovery returns only Gemini models supporting chat', async (t) => {
   const ai = {
     models: {

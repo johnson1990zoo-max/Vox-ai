@@ -797,8 +797,7 @@ Implementation requirements:
     };
 
     try {
-      const responseStream = await ai.models.generateContentStream({
-        model: selectedModel,
+      const requestConfig = {
         contents: sanitizedHistory,
         config: {
           systemInstruction,
@@ -806,8 +805,47 @@ Implementation requirements:
           temperature:
             mode === 'coding' ? 0.35 : mode === 'brainstorm' ? 0.9 : 0.7,
         },
-      });
+      };
+      const failedModels = new Set();
+      const alternativeModels = availableModels.filter(
+        (availableModel) => availableModel.id !== selectedModel
+      );
+      const preferredFallbackModel = getDefaultChatModel(alternativeModels);
+      const fallbackModels = alternativeModels.sort(
+        (a, b) =>
+          Number(b.id === preferredFallbackModel) -
+          Number(a.id === preferredFallbackModel)
+      );
+      let activeModel = selectedModel;
+      let responseStream;
+      let lastModelError;
 
+      for (const candidate of [selectedModel, ...fallbackModels.map(({ id }) => id)]) {
+        activeModel = candidate;
+        try {
+          responseStream = await ai.models.generateContentStream({
+            ...requestConfig,
+            model: activeModel,
+          });
+          break;
+        } catch (err) {
+          if (Number(err?.status || err?.code) !== 404) throw err;
+          failedModels.add(activeModel);
+          lastModelError = err;
+        }
+      }
+
+      if (!responseStream) throw lastModelError;
+      if (failedModels.size > 0) {
+        cachedChatModels = availableModels.filter(
+          (availableModel) => !failedModels.has(availableModel.id)
+        );
+        chatModelsExpiresAt = Date.now() + MODEL_LIST_CACHE_MS;
+        sendEvent({
+          type: 'delta',
+          text: `*${[...failedModels].join(', ')} unavailable; switched to ${activeModel}.*\n\n`,
+        });
+      }
       for await (const chunk of responseStream) {
         if (clientClosed) break;
         const delta = chunk.text;
@@ -831,7 +869,7 @@ Implementation requirements:
         friendlyMessage =
           'Rate limit reached. Please wait a moment before sending another message.';
       } else if (status === 404) {
-        friendlyMessage = `Model "${selectedModel}" is unavailable for this API key. Try switching models in the top bar.`;
+        friendlyMessage = `No available chat model could be used. The API key may not have access to any listed models.`;
       }
 
       sendEvent({ type: 'error', error: friendlyMessage });
