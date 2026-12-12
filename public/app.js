@@ -16,9 +16,6 @@
   const modeSelect = document.getElementById('modeSelect');
   const modelSelect = document.getElementById('modelSelect');
   const exportChatBtn = document.getElementById('exportChatBtn');
-  const configBanner = document.getElementById('configBanner');
-  const modelBanner = document.getElementById('modelBanner');
-
   const messagesContainer = document.getElementById('messagesContainer');
   const welcomeScreen = document.getElementById('welcomeScreen');
   const messagesList = document.getElementById('messagesList');
@@ -1217,15 +1214,6 @@
   modeSelect?.addEventListener('change', savePreferences);
   modelSelect?.addEventListener('change', savePreferences);
 
-  fetch('/api/health')
-    .then((r) => (r.ok ? r.json() : null))
-    .then((data) => {
-      if (configBanner && data && data.configured === false) {
-        configBanner.classList.remove('hidden');
-      }
-    })
-    .catch(() => {});
-
   fetch('/api/models')
     .then(async (response) => {
       const data = await response.json().catch(() => ({}));
@@ -1252,13 +1240,9 @@
         ? preferredModel
         : data.defaultModel;
       savePreferences();
-      modelBanner.classList.add('hidden');
     })
     .catch((err) => {
       console.error('Vox could not load available chat models:', err);
-      modelBanner.textContent =
-        'Could not load models available to this API key. Check the key’s model access and reload.';
-      modelBanner.classList.remove('hidden');
     });
 
   if ('serviceWorker' in navigator) {

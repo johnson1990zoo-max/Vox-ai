@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { inflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { createApp } from './server.js';
@@ -22,6 +22,16 @@ function postJson(url, body) {
     body: JSON.stringify(body),
   });
 }
+
+test('the interface does not display API-key setup or model warnings', async () => {
+  const [html, app] = await Promise.all([
+    readFile(new URL('./public/index.html', import.meta.url), 'utf8'),
+    readFile(new URL('./public/app.js', import.meta.url), 'utf8'),
+  ]);
+
+  assert.doesNotMatch(html, /configBanner|modelBanner|Setup required|GEMINI_API_KEY/);
+  assert.doesNotMatch(app, /configBanner|modelBanner|Could not load models available/);
+});
 
 const TEST_CHAT_MODELS = [
   {
