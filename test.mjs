@@ -148,6 +148,35 @@ test('chat falls back to the default model for unsupported model IDs', async (t)
   assert.equal(selectedModel, 'gemini-2.5-flash');
 });
 
+test('chat uses the configured default model when model discovery fails', async (t) => {
+  let selectedModel;
+  const ai = {
+    models: {
+      list: async () => {
+        throw new Error('Model listing is temporarily unavailable');
+      },
+      generateContentStream: async ({ model }) => {
+        selectedModel = model;
+        return (async function* () {
+          yield { text: 'Fast answer.' };
+        })();
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  const response = await postJson(`${baseUrl}/api/chat`, {
+    messages: [{ role: 'user', text: 'Hello' }],
+    model: 'gemini-2.5-pro',
+    mode: 'general',
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /"text":"Fast answer\."/);
+  assert.equal(selectedModel, 'gemini-2.5-flash');
+});
+
 test('model discovery returns only Gemini models supporting chat', async (t) => {
   const ai = {
     models: {

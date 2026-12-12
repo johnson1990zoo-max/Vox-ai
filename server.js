@@ -760,19 +760,17 @@ Implementation requirements:
       });
     }
 
-    let availableModels;
+    let selectedModel;
     try {
-      availableModels = await getAvailableChatModels();
+      const availableModels = await getAvailableChatModels();
+      const defaultModel = getDefaultChatModel(availableModels);
+      selectedModel = availableModels.some((availableModel) => availableModel.id === model)
+        ? model
+        : defaultModel;
     } catch (err) {
       console.error('[Vox Model Discovery Error]', err?.message || err);
-      return res.status(502).json({
-        error: 'Vox could not find a chat model available to this API key.',
-      });
+      selectedModel = DEFAULT_MODEL;
     }
-    const defaultModel = getDefaultChatModel(availableModels);
-    const selectedModel = availableModels.some((availableModel) => availableModel.id === model)
-      ? model
-      : defaultModel;
 
     const modeExtra = MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.general;
     const systemInstruction = `${BASE_SYSTEM_INSTRUCTION}\n\nActive focus mode:\n${modeExtra}`;
