@@ -15,6 +15,9 @@ require an internet connection and a configured Gemini API key.
 Chat defaults to `gemini-2.5-flash` for quicker responses, streams output as it
 arrives, limits context to the latest 12 messages, and caps each response at
 2,048 tokens. Set `GEMINI_MODEL` to a supported model to change the default.
+Users can attach or paste up to four PNG, JPEG, or WebP screenshots (4 MB each)
+and ask questions about them. Image data is sent to Gemini with the chat context
+and is not persisted in browser conversation storage.
 
 Image and video generation use the server-side Gemini API key. The defaults are
 `gemini-2.5-flash-image` and `veo-2.0-generate-001`; set `GEMINI_IMAGE_MODEL` or

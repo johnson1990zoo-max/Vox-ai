@@ -28,6 +28,10 @@
   const buildProjectBtn = document.getElementById('buildProjectBtn');
   const generateImageBtn = document.getElementById('generateImageBtn');
   const generateVideoBtn = document.getElementById('generateVideoBtn');
+  const attachScreenshotBtn = document.getElementById('attachScreenshotBtn');
+  const screenshotInput = document.getElementById('screenshotInput');
+  const screenshotPreviews = document.getElementById('screenshotPreviews');
+  const screenshotStatus = document.getElementById('screenshotStatus');
   const iconSend = sendBtn.querySelector('.icon-send');
   const iconStop = sendBtn.querySelector('.icon-stop');
 
@@ -38,6 +42,14 @@
   let isStreaming = false;
   let abortController = null;
   let searchQuery = '';
+  let pendingScreenshots = [];
+  const MAX_SCREENSHOTS = 4;
+  const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
+  const SUPPORTED_SCREENSHOT_TYPES = new Set([
+    'image/png',
+    'image/jpeg',
+    'image/webp',
+  ]);
 
   if (window.marked) {
     window.marked.setOptions({ gfm: true, breaks: true });
@@ -87,9 +99,10 @@
   function saveConversations() {
     const storedConversations = conversations.map((conversation) => ({
       ...conversation,
-      messages: conversation.messages.map(({ mediaUrl, ...message }) => ({
+      messages: conversation.messages.map(({ mediaUrl, images, ...message }) => ({
         ...message,
         ...(mediaUrl ? { mediaUnavailable: true } : {}),
+        ...(images?.length ? { imageUnavailable: true } : {}),
       })),
     }));
     localStorage.setItem(STORAGE_KEY, JSON.stringify(storedConversations));
@@ -347,6 +360,25 @@
       bubble.textContent = msg.text;
       wrap.appendChild(bubble);
 
+      if (msg.images?.length) {
+        const previews = document.createElement('div');
+        previews.className = 'message-screenshot-previews';
+        msg.images.forEach((image) => {
+          const preview = document.createElement('img');
+          preview.src = image.previewUrl;
+          preview.alt = image.name || 'Screenshot attached to message';
+          preview.loading = 'lazy';
+          previews.appendChild(preview);
+        });
+        wrap.appendChild(previews);
+      } else if (msg.imageUnavailable) {
+        const notice = document.createElement('p');
+        notice.className = 'media-unavailable-notice';
+        notice.textContent =
+          'Screenshot attachments are only kept for this browser session. Reattach the screenshot to ask follow-up questions.';
+        wrap.appendChild(notice);
+      }
+
       if (!isStreaming) {
         const actions = document.createElement('div');
         actions.className = 'user-msg-actions';
@@ -488,18 +520,22 @@
   }
 
   function updateComposerState() {
+    const hasPrompt = promptInput.value.trim().length > 0;
+    const canSend = hasPrompt || pendingScreenshots.length > 0;
+    attachScreenshotBtn.disabled = isStreaming;
     if (isStreaming) {
       sendBtn.disabled = false;
       sendBtn.setAttribute('aria-label', 'Stop generating');
       iconSend?.classList.add('hidden');
       iconStop?.classList.remove('hidden');
     } else {
-      sendBtn.disabled = promptInput.value.trim().length === 0;
+      sendBtn.disabled = !canSend;
       sendBtn.setAttribute('aria-label', 'Send message');
       iconSend?.classList.remove('hidden');
       iconStop?.classList.add('hidden');
     }
-    const mediaDisabled = isStreaming || promptInput.value.trim().length === 0;
+    const mediaDisabled =
+      isStreaming || !hasPrompt || pendingScreenshots.length > 0;
     if (buildProjectBtn) buildProjectBtn.disabled = mediaDisabled;
     if (generateImageBtn) generateImageBtn.disabled = mediaDisabled;
     if (generateVideoBtn) generateVideoBtn.disabled = mediaDisabled;
@@ -509,6 +545,88 @@
     promptInput.style.height = 'auto';
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 180)}px`;
     updateComposerState();
+  }
+
+  function renderScreenshotPreviews() {
+    screenshotPreviews.innerHTML = '';
+    screenshotPreviews.classList.toggle('hidden', pendingScreenshots.length === 0);
+
+    pendingScreenshots.forEach((image, index) => {
+      const item = document.createElement('div');
+      item.className = 'screenshot-preview-item';
+
+      const preview = document.createElement('img');
+      preview.src = image.previewUrl;
+      preview.alt = image.name;
+      preview.title = image.name;
+
+      const removeBtn = document.createElement('button');
+      removeBtn.type = 'button';
+      removeBtn.className = 'screenshot-remove-btn';
+      removeBtn.dataset.index = String(index);
+      removeBtn.setAttribute('aria-label', `Remove ${image.name}`);
+      removeBtn.textContent = 'Remove';
+
+      item.append(preview, removeBtn);
+      screenshotPreviews.appendChild(item);
+    });
+
+    updateComposerState();
+  }
+
+  function readScreenshot(file) {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.addEventListener('load', () => {
+        if (typeof reader.result !== 'string') {
+          reject(new Error('The image could not be read.'));
+          return;
+        }
+        const separator = reader.result.indexOf(',');
+        if (separator < 0) {
+          reject(new Error('The image data was invalid.'));
+          return;
+        }
+        resolve({
+          name: file.name.slice(0, 120) || 'Screenshot',
+          mimeType: file.type,
+          data: reader.result.slice(separator + 1),
+          previewUrl: URL.createObjectURL(file),
+        });
+      });
+      reader.addEventListener('error', () => {
+        reject(reader.error || new Error('The image could not be read.'));
+      });
+      reader.readAsDataURL(file);
+    });
+  }
+
+  async function addScreenshots(files) {
+    const selectedFiles = Array.from(files);
+    screenshotStatus.textContent = '';
+
+    for (const file of selectedFiles) {
+      if (pendingScreenshots.length >= MAX_SCREENSHOTS) {
+        screenshotStatus.textContent = `Attach up to ${MAX_SCREENSHOTS} screenshots per message.`;
+        break;
+      }
+      if (!SUPPORTED_SCREENSHOT_TYPES.has(file.type)) {
+        screenshotStatus.textContent = 'Choose a PNG, JPEG, or WebP screenshot.';
+        continue;
+      }
+      if (file.size > MAX_SCREENSHOT_BYTES) {
+        screenshotStatus.textContent = 'Each screenshot must be 4 MB or smaller.';
+        continue;
+      }
+
+      try {
+        pendingScreenshots.push(await readScreenshot(file));
+      } catch (err) {
+        screenshotStatus.textContent = err.message || 'The screenshot could not be read.';
+      }
+    }
+
+    renderScreenshotPreviews();
   }
 
   function openMobileSidebar() {
@@ -561,6 +679,11 @@
         URL.revokeObjectURL(message.mediaUrl);
         delete message.mediaUrl;
       }
+      message.images?.forEach((image) => {
+        if (image.previewUrl?.startsWith('blob:')) {
+          URL.revokeObjectURL(image.previewUrl);
+        }
+      });
     });
   }
 
@@ -812,22 +935,31 @@
 
   async function sendMessage(text) {
     const trimmed = text.trim();
-    if (!trimmed || isStreaming) return;
+    if ((!trimmed && pendingScreenshots.length === 0) || isStreaming) return;
 
     editingMsgIndex = null;
     const conv = getActiveConversation();
+    const attachedImages = pendingScreenshots;
+    const messageText = trimmed || 'Please describe the attached screenshot.';
+    pendingScreenshots = [];
+    screenshotStatus.textContent = '';
 
     if (conv.messages.length === 0) {
-      conv.title = deriveTitle(trimmed);
+      conv.title = deriveTitle(messageText);
     }
 
-    conv.messages.push({ role: 'user', text: trimmed });
+    conv.messages.push({
+      role: 'user',
+      text: messageText,
+      ...(attachedImages.length ? { images: attachedImages } : {}),
+    });
     conv.updatedAt = Date.now();
 
     conversations = [conv, ...conversations.filter((c) => c.id !== conv.id)];
     saveConversations();
 
     promptInput.value = '';
+    renderScreenshotPreviews();
     autoResizeInput();
 
     await streamAssistantReply(conv);
@@ -876,13 +1008,33 @@
       const payloadMessages = conv.messages
         .slice(0, -1)
         .filter((m) => !m.isError)
-        .map((m) => ({ role: m.role, text: m.text }));
+        .slice(-12);
+      const selectedImages = payloadMessages
+        .flatMap((message, messageIndex) =>
+          message.role === 'user'
+            ? (message.images || []).map((image) => ({ image, messageIndex }))
+            : []
+        )
+        .slice(-MAX_SCREENSHOTS);
+      const imagesByMessage = new Map();
+      selectedImages.forEach(({ image, messageIndex }) => {
+        const images = imagesByMessage.get(messageIndex) || [];
+        images.push({ mimeType: image.mimeType, data: image.data });
+        imagesByMessage.set(messageIndex, images);
+      });
+      const requestMessages = payloadMessages.map((message, messageIndex) => ({
+        role: message.role,
+        text: message.text,
+        ...(imagesByMessage.has(messageIndex)
+          ? { images: imagesByMessage.get(messageIndex) }
+          : {}),
+      }));
 
       const response = await fetch('/api/chat', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          messages: payloadMessages,
+          messages: requestMessages,
           model: modelSelect.value,
           mode: modeSelect.value,
         }),
@@ -1007,10 +1159,34 @@
   promptInput.addEventListener('keydown', (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      if (!isStreaming && promptInput.value.trim()) {
+      if (!isStreaming && (promptInput.value.trim() || pendingScreenshots.length > 0)) {
         sendMessage(promptInput.value);
       }
     }
+  });
+  promptInput.addEventListener('paste', (e) => {
+    const images = Array.from(e.clipboardData?.items || [])
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter(Boolean);
+    if (images.length) {
+      e.preventDefault();
+      addScreenshots(images);
+    }
+  });
+
+  attachScreenshotBtn?.addEventListener('click', () => screenshotInput.click());
+  screenshotInput?.addEventListener('change', () => {
+    addScreenshots(screenshotInput.files);
+    screenshotInput.value = '';
+  });
+  screenshotPreviews?.addEventListener('click', (e) => {
+    const button = e.target.closest('.screenshot-remove-btn');
+    if (!button) return;
+    const index = Number(button.dataset.index);
+    const [image] = pendingScreenshots.splice(index, 1);
+    if (image?.previewUrl) URL.revokeObjectURL(image.previewUrl);
+    renderScreenshotPreviews();
   });
 
   document.addEventListener('keydown', (e) => {

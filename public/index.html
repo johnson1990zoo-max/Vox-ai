@@ -213,7 +213,8 @@
               Hello, I'm <span class="gradient-text">Vox</span>
             </h2>
             <p class="welcome-sub">
-              Ask me anything—from breaking down tough concepts to drafting, coding,
+              Ask me anything—or attach or paste a screenshot and ask Vox about it.
+              Vox can also help with tough concepts, drafting, coding,
               brainstorming, and learning something new. Use the Image or Video buttons
               below to create media, or Build Project to download a runnable web app.
             </p>
@@ -266,15 +267,37 @@
 
         <footer class="composer-wrap">
           <form id="chatForm" class="composer-box">
-            <textarea
-              id="promptInput"
-              rows="1"
-              placeholder="Ask Vox anything..."
-              aria-label="Message Vox"
-              maxlength="16000"
-            ></textarea>
-
+            <div class="composer-input-area">
+              <textarea
+                id="promptInput"
+                rows="1"
+                placeholder="Ask Vox anything, or paste a screenshot..."
+                aria-label="Message Vox"
+                maxlength="16000"
+              ></textarea>
+              <div id="screenshotPreviews" class="screenshot-previews hidden"></div>
+              <p id="screenshotStatus" class="screenshot-status" role="status" aria-live="polite"></p>
+            </div>
+            <input
+              id="screenshotInput"
+              type="file"
+              accept="image/png,image/jpeg,image/webp"
+              multiple
+              hidden
+            />
             <div class="composer-actions">
+              <button
+                id="attachScreenshotBtn"
+                type="button"
+                class="media-gen-btn"
+                title="Attach a screenshot or image"
+                aria-label="Attach screenshot"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M20 11.5 12.5 19a5 5 0 01-7.1-7.1l8.1-8.1a3.5 3.5 0 015 5l-8.2 8.2a2 2 0 01-2.8-2.8l7.5-7.5" stroke-linecap="round" stroke-linejoin="round" />
+                </svg>
+                <span>Screenshot</span>
+              </button>
               <button
                 id="buildProjectBtn"
                 type="button"
@@ -334,7 +357,7 @@
             </div>
           </form>
           <p class="composer-hint">
-            <span>Enter to send · Shift + Enter for new line · Build Project downloads an app</span>
+            <span>Enter to send · Shift + Enter for new line · Paste screenshots to ask about them</span>
             <span class="hint-divider">·</span>
             <span>Alt + N for new chat</span>
           </p>

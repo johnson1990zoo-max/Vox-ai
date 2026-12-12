@@ -22,6 +22,9 @@ const MAX_APP_PROMPT_LENGTH = 12000;
 const MAX_APP_FILES = 40;
 const MAX_APP_FILE_BYTES = 100 * 1024;
 const MAX_APP_TOTAL_BYTES = 1024 * 1024;
+const MAX_SCREENSHOTS_PER_REQUEST = 4;
+const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
+const MAX_SCREENSHOTS_TOTAL_BYTES = 16 * 1024 * 1024;
 const VIDEO_GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
 const TEMP_VIDEO_TTL_MS = 10 * 60 * 1000;
 const generatedVideos = new Map();
@@ -218,6 +221,8 @@ Core capabilities:
 - Answer questions accurately across science, technology, history, math, arts, and everyday life.
 - Explain complex concepts clearly using structured formatting, analogies, and plain language.
 - Assist with writing, editing, coding, debugging, brainstorming, and learning.
+- Analyze attached screenshots: describe visible content, read legible text, explain visible errors, and answer questions grounded in what can actually be seen.
+- If screenshot text or details are unclear, say so instead of guessing.
 
 Guidelines:
 - Format responses with clean Markdown (headings, bullet lists, tables, and fenced code blocks with language tags when helpful).
@@ -308,6 +313,7 @@ export function createApp(
     })
   );
 
+  app.use('/api/chat', express.json({ limit: '24mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
@@ -610,7 +616,7 @@ Implementation requirements:
       return res.status(400).json({ error: 'Messages array is required.' });
     }
 
-    const sanitizedHistory = messages
+    const history = messages
       .slice(-12)
       .filter(
         (m) =>
@@ -618,11 +624,69 @@ Implementation requirements:
           (m.role === 'user' || m.role === 'model') &&
           typeof m.text === 'string' &&
           m.text.trim().length > 0
-      )
-      .map((m) => ({
-        role: m.role,
-        parts: [{ text: m.text.slice(0, 4000) }],
-      }));
+      );
+
+    if (history.some((message) => message.images !== undefined && !Array.isArray(message.images))) {
+      return res.status(400).json({ error: 'Screenshot attachments must be an array.' });
+    }
+
+    const imageEntries = history.flatMap((message, messageIndex) =>
+      message.role === 'user'
+        ? (message.images || []).map((image) => ({ image, messageIndex }))
+        : []
+    ).slice(-MAX_SCREENSHOTS_PER_REQUEST);
+    const imagesByMessage = new Map();
+    let totalImageBytes = 0;
+
+    for (const { image, messageIndex } of imageEntries) {
+      if (
+        !image ||
+        !['image/png', 'image/jpeg', 'image/webp'].includes(image.mimeType) ||
+        typeof image.data !== 'string' ||
+        !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(image.data)
+      ) {
+        return res.status(400).json({
+          error: 'Screenshots must be valid PNG, JPEG, or WebP images.',
+        });
+      }
+
+      const imageBytes = Buffer.byteLength(image.data, 'base64');
+      const imageBuffer = Buffer.from(image.data, 'base64');
+      const validSignature =
+        image.mimeType === 'image/png'
+          ? imageBuffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))
+          : image.mimeType === 'image/jpeg'
+            ? imageBuffer[0] === 0xff &&
+              imageBuffer[1] === 0xd8 &&
+              imageBuffer[2] === 0xff
+            : imageBuffer.length >= 12 &&
+              imageBuffer.toString('ascii', 0, 4) === 'RIFF' &&
+              imageBuffer.toString('ascii', 8, 12) === 'WEBP';
+      if (
+        imageBytes === 0 ||
+        imageBytes > MAX_SCREENSHOT_BYTES ||
+        totalImageBytes + imageBytes > MAX_SCREENSHOTS_TOTAL_BYTES ||
+        !validSignature
+      ) {
+        return res.status(400).json({
+          error: 'Screenshots must be valid images, each 4 MB or smaller and total no more than 16 MB.',
+        });
+      }
+      totalImageBytes += imageBytes;
+      const attachments = imagesByMessage.get(messageIndex) || [];
+      attachments.push({ mimeType: image.mimeType, data: image.data });
+      imagesByMessage.set(messageIndex, attachments);
+    }
+
+    const sanitizedHistory = history.map((message, index) => ({
+      role: message.role,
+      parts: [
+        { text: message.text.slice(0, 4000) },
+        ...(imagesByMessage.get(index) || []).map((image) => ({
+          inlineData: image,
+        })),
+      ],
+    }));
 
     if (
       sanitizedHistory.length === 0 ||

@@ -123,6 +123,51 @@ test('chat falls back to the default model for unsupported model IDs', async (t)
   assert.equal(selectedModel, 'gemini-2.5-flash');
 });
 
+test('chat forwards recent screenshots to Gemini and rejects invalid image data', async (t) => {
+  const pngData = (suffix) =>
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, suffix]).toString('base64');
+  let request;
+  const ai = {
+    models: {
+      generateContentStream: async (params) => {
+        request = params;
+        return (async function* () {
+          yield { text: 'I can read the screenshot.' };
+        })();
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  const response = await postJson(`${baseUrl}/api/chat`, {
+    messages: [{
+      role: 'user',
+      text: 'What is in these screenshots?',
+      images: Array.from({ length: 5 }, (_, index) => ({
+        mimeType: 'image/png',
+        data: pngData(index),
+      })),
+    }],
+    model: 'gemini-2.5-flash',
+    mode: 'general',
+  });
+  assert.equal(response.status, 200);
+  assert.equal(request.contents[0].parts.length, 5);
+  assert.deepEqual(
+    request.contents[0].parts.slice(1).map((part) => part.inlineData.data),
+    [pngData(1), pngData(2), pngData(3), pngData(4)]
+  );
+
+  const invalidImage = await postJson(`${baseUrl}/api/chat`, {
+    messages: [{
+      role: 'user',
+      text: 'Read this.',
+      images: [{ mimeType: 'image/png', data: 'not-an-image' }],
+    }],
+  });
+  assert.equal(invalidImage.status, 400);
+});
+
 test('image generation returns media and enforces the per-IP limit', async (t) => {
   let generationCount = 0;
   const ai = {
