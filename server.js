@@ -229,7 +229,7 @@ export function createApp(
   const generationRequests = new Map();
   const generationRateLimits = {
     image: { limit: 5, windowMs: 60 * 60 * 1000 },
-    video: { limit: 2, windowMs: 24 * 60 * 60 * 1000 },
+    video: { limit: 5, windowMs: 24 * 60 * 60 * 1000 },
     project: { limit: 3, windowMs: 60 * 60 * 1000 },
   };
 

@@ -128,7 +128,7 @@ test('image generation returns media and enforces the per-IP limit', async (t) =
   assert.equal(generationCount, 5);
 });
 
-test('video generation returns a downloadable file and enforces the per-IP limit', async (t) => {
+test('video generation returns a downloadable file and enforces the five-per-IP daily limit', async (t) => {
   const videoBytes = Buffer.from('fake mp4 data');
   let generationCount = 0;
   const ai = {
@@ -152,7 +152,7 @@ test('video generation returns a downloadable file and enforces the per-IP limit
   };
   const baseUrl = await startTestServer(t, ai);
 
-  for (let i = 0; i < 2; i += 1) {
+  for (let i = 0; i < 5; i += 1) {
     const response = await postJson(`${baseUrl}/api/media/video`, {
       prompt: 'A blue bird flying across a lake',
     });
@@ -174,7 +174,7 @@ test('video generation returns a downloadable file and enforces the per-IP limit
     prompt: 'One more video',
   });
   assert.equal(limited.status, 429);
-  assert.equal(generationCount, 2);
+  assert.equal(generationCount, 5);
 });
 
 test('project generation returns a safe ZIP and enforces the per-IP limit', async (t) => {

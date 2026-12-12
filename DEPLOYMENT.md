@@ -20,7 +20,7 @@ Image and video generation use the server-side Gemini API key. The defaults are
 `gemini-2.5-flash-image` and `veo-2.0-generate-001`; set `GEMINI_IMAGE_MODEL` or
 `GEMINI_VIDEO_MODEL` to another supported model if needed. Google API billing
 and model availability apply. Anonymous requests are limited per client IP to
-5 images per hour and 2 videos per day. Generated video files are held
+5 images per hour and 5 videos per day. Generated video files are held
 temporarily for download and deleted within 10 minutes.
 
 Use **Build project** to create a downloadable web-app ZIP from a description.
