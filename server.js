@@ -1,6 +1,10 @@
 import 'dotenv/config';
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { deflateRawSync } from 'node:zlib';
 import express from 'express';
 import helmet from 'helmet';
 import { GoogleGenAI } from '@google/genai';
@@ -9,9 +13,178 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-4-hydrogen';
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+const VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'veo-2.0-generate-001';
+const APP_MODEL = process.env.GEMINI_APP_MODEL || 'gemini-2.5-pro';
+const MAX_MEDIA_PROMPT_LENGTH = 4000;
+const MAX_APP_PROMPT_LENGTH = 12000;
+const MAX_APP_FILES = 40;
+const MAX_APP_FILE_BYTES = 100 * 1024;
+const MAX_APP_TOTAL_BYTES = 1024 * 1024;
+const VIDEO_GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
+const TEMP_VIDEO_TTL_MS = 10 * 60 * 1000;
+const generatedVideos = new Map();
+const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
+  let crc = value;
+  for (let bit = 0; bit < 8; bit += 1) {
+    crc = crc & 1 ? 0xedb88320 ^ (crc >>> 1) : crc >>> 1;
+  }
+  return crc >>> 0;
+});
+
+function crc32(buffer) {
+  let crc = 0xffffffff;
+  for (const byte of buffer) {
+    crc = CRC32_TABLE[(crc ^ byte) & 0xff] ^ (crc >>> 8);
+  }
+  return (crc ^ 0xffffffff) >>> 0;
+}
+
+function createZip(rootName, files) {
+  const localRecords = [];
+  const centralRecords = [];
+  const date = new Date();
+  const dosTime =
+    (date.getHours() << 11) | (date.getMinutes() << 5) | Math.floor(date.getSeconds() / 2);
+  const dosDate =
+    ((Math.max(1980, date.getFullYear()) - 1980) << 9) |
+    ((date.getMonth() + 1) << 5) |
+    date.getDate();
+  let offset = 0;
+
+  for (const file of files) {
+    const name = Buffer.from(`${rootName}/${file.path}`, 'utf8');
+    const content = Buffer.from(file.content, 'utf8');
+    const compressed = deflateRawSync(content);
+    const checksum = crc32(content);
+
+    const localHeader = Buffer.alloc(30);
+    localHeader.writeUInt32LE(0x04034b50, 0);
+    localHeader.writeUInt16LE(20, 4);
+    localHeader.writeUInt16LE(0x0800, 6);
+    localHeader.writeUInt16LE(8, 8);
+    localHeader.writeUInt16LE(dosTime, 10);
+    localHeader.writeUInt16LE(dosDate, 12);
+    localHeader.writeUInt32LE(checksum, 14);
+    localHeader.writeUInt32LE(compressed.length, 18);
+    localHeader.writeUInt32LE(content.length, 22);
+    localHeader.writeUInt16LE(name.length, 26);
+    localHeader.writeUInt16LE(0, 28);
+    localRecords.push(localHeader, name, compressed);
+
+    const centralHeader = Buffer.alloc(46);
+    centralHeader.writeUInt32LE(0x02014b50, 0);
+    centralHeader.writeUInt16LE(0x0314, 4);
+    centralHeader.writeUInt16LE(20, 6);
+    centralHeader.writeUInt16LE(0x0800, 8);
+    centralHeader.writeUInt16LE(8, 10);
+    centralHeader.writeUInt16LE(dosTime, 12);
+    centralHeader.writeUInt16LE(dosDate, 14);
+    centralHeader.writeUInt32LE(checksum, 16);
+    centralHeader.writeUInt32LE(compressed.length, 20);
+    centralHeader.writeUInt32LE(content.length, 24);
+    centralHeader.writeUInt16LE(name.length, 28);
+    centralHeader.writeUInt16LE(0, 30);
+    centralHeader.writeUInt16LE(0, 32);
+    centralHeader.writeUInt16LE(0, 34);
+    centralHeader.writeUInt32LE(0o100644 * 0x10000, 38);
+    centralHeader.writeUInt32LE(offset, 42);
+    centralRecords.push(centralHeader, name);
+
+    offset += localHeader.length + name.length + compressed.length;
+  }
+
+  const centralDirectory = Buffer.concat(centralRecords);
+  const endRecord = Buffer.alloc(22);
+  endRecord.writeUInt32LE(0x06054b50, 0);
+  endRecord.writeUInt16LE(0, 4);
+  endRecord.writeUInt16LE(0, 6);
+  endRecord.writeUInt16LE(files.length, 8);
+  endRecord.writeUInt16LE(files.length, 10);
+  endRecord.writeUInt32LE(centralDirectory.length, 12);
+  endRecord.writeUInt32LE(offset, 16);
+  endRecord.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localRecords, centralDirectory, endRecord]);
+}
+
+function validateProject(project) {
+  if (
+    !project ||
+    typeof project.name !== 'string' ||
+    !Array.isArray(project.files) ||
+    project.files.length < 3 ||
+    project.files.length > MAX_APP_FILES
+  ) {
+    throw new Error('The generated project did not include a valid name and file list.');
+  }
+
+  const name = project.name
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '')
+    .slice(0, 50);
+  if (!name) throw new Error('The generated project name was invalid.');
+
+  const seenPaths = new Set();
+  let totalBytes = 0;
+  const files = project.files.map((file) => {
+    if (
+      !file ||
+      typeof file.path !== 'string' ||
+      typeof file.content !== 'string' ||
+      !file.path ||
+      /[\\\0-\x1f\x7f:]/.test(file.path) ||
+      path.posix.isAbsolute(file.path) ||
+      /^[a-zA-Z]:/.test(file.path) ||
+      path.posix.normalize(file.path) !== file.path ||
+      file.path.split('/').some((part) => part === '..' || part === '.git' || part === 'node_modules') ||
+      (file.path.split('/').some((part) => part.startsWith('.env')) &&
+        file.path !== '.env.example')
+    ) {
+      throw new Error('The generated project contained an invalid or restricted file path.');
+    }
+
+    if (seenPaths.has(file.path)) {
+      throw new Error('The generated project contained duplicate file paths.');
+    }
+    seenPaths.add(file.path);
+
+    const size = Buffer.byteLength(file.content, 'utf8');
+    if (size > MAX_APP_FILE_BYTES) {
+      throw new Error(`Generated file "${file.path}" exceeded the 100 KB file limit.`);
+    }
+    totalBytes += size;
+    if (totalBytes > MAX_APP_TOTAL_BYTES) {
+      throw new Error('The generated project exceeded the 1 MB total source limit.');
+    }
+    return { path: file.path, content: file.content };
+  });
+
+  const packageFile = files.find((file) => file.path === 'package.json');
+  if (!packageFile || !files.some((file) => file.path === 'README.md') ||
+      !files.some((file) => file.path === 'index.html')) {
+    throw new Error('The project must include package.json, README.md, and index.html.');
+  }
+
+  let packageJson;
+  try {
+    packageJson = JSON.parse(packageFile.content);
+  } catch {
+    throw new Error('The generated package.json was not valid JSON.');
+  }
+  if (!packageJson.name || !packageJson.scripts?.dev) {
+    throw new Error('The generated package.json must include a project name and dev script.');
+  }
+
+  return { name, files };
+}
 
 export const ALLOWED_MODELS = new Set([
+  'gemini-2.5-flash',
+  'gemini-2.5-flash-lite',
   'gemini-4-hydrogen',
   'gemini-4-neon',
   'gemini-4-carbon',
@@ -43,12 +216,62 @@ Guidelines:
 - Format responses with clean Markdown (headings, bullet lists, tables, and fenced code blocks with language tags when helpful).
 - If a question is ambiguous, give the most helpful answer first and briefly mention reasonable assumptions or follow-up directions.
 - If you are uncertain about a fact, say so honestly instead of guessing.
-- Keep your tone warm, intelligent, and respectful.`;
+- Keep your tone warm, intelligent, and respectful.
+- Answer directly and concisely by default; add detail when the user asks for it.`;
 
-export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
+export function createApp(
+  overrideApiKey = process.env.GEMINI_API_KEY,
+  aiClientOverride = null
+) {
   const app = express();
   const apiKey = overrideApiKey?.trim();
-  const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+  const ai = aiClientOverride || (apiKey ? new GoogleGenAI({ apiKey }) : null);
+  const generationRequests = new Map();
+  const generationRateLimits = {
+    image: { limit: 5, windowMs: 60 * 60 * 1000 },
+    video: { limit: 2, windowMs: 24 * 60 * 60 * 1000 },
+    project: { limit: 3, windowMs: 60 * 60 * 1000 },
+  };
+
+  const checkGenerationLimit = (req, res, type) => {
+    const { limit, windowMs } = generationRateLimits[type];
+    const now = Date.now();
+    const key = `${type}:${req.ip}`;
+    const requests = (generationRequests.get(key) || []).filter(
+      (timestamp) => now - timestamp < windowMs
+    );
+
+    if (requests.length >= limit) {
+      const retryAfter = Math.ceil((windowMs - (now - requests[0])) / 1000);
+      const waitTime =
+        retryAfter >= 60 * 60
+          ? `${Math.ceil(retryAfter / (60 * 60))} hours`
+          : `${Math.ceil(retryAfter / 60)} minutes`;
+      res.setHeader('Retry-After', String(retryAfter));
+      res.status(429).json({
+        error: `Generation limit reached. Try again in about ${waitTime}.`,
+      });
+      return false;
+    }
+
+    requests.push(now);
+    generationRequests.set(key, requests);
+    if (generationRequests.size > 1000) {
+      for (const [requestKey, timestamps] of generationRequests) {
+        const requestType = requestKey.slice(0, requestKey.indexOf(':'));
+        const requestWindow = generationRateLimits[requestType]?.windowMs;
+        if (
+          requestWindow &&
+          timestamps.every((timestamp) => now - timestamp >= requestWindow)
+        ) {
+          generationRequests.delete(requestKey);
+        }
+      }
+    }
+    return true;
+  };
+
+  app.set('trust proxy', 1);
 
   app.use(
     helmet({
@@ -68,7 +291,8 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
             'https://cdnjs.cloudflare.com',
           ],
           fontSrc: ["'self'", 'https://fonts.gstatic.com'],
-          imgSrc: ["'self'", 'data:'],
+          imgSrc: ["'self'", 'data:', 'blob:'],
+          mediaSrc: ["'self'", 'blob:'],
           connectSrc: ["'self'"],
         },
       },
@@ -82,11 +306,272 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
     res.json({
       ok: true,
       configured: Boolean(ai),
+      mediaGeneration: Boolean(ai),
+      projectGeneration: Boolean(ai),
+      mediaModels: { image: IMAGE_MODEL, video: VIDEO_MODEL },
+      projectModel: APP_MODEL,
       defaultModel: ALLOWED_MODELS.has(DEFAULT_MODEL)
         ? DEFAULT_MODEL
-        : 'gemini-4-hydrogen',
+        : 'gemini-2.5-flash',
       models: Array.from(ALLOWED_MODELS),
     });
+  });
+
+  app.post('/api/build-app', async (req, res) => {
+    const prompt = req.body?.prompt;
+    if (typeof prompt !== 'string' || !prompt.trim()) {
+      return res.status(400).json({ error: 'Describe the web app you want to build.' });
+    }
+    if (prompt.length > MAX_APP_PROMPT_LENGTH) {
+      return res.status(400).json({
+        error: `App descriptions must be ${MAX_APP_PROMPT_LENGTH} characters or fewer.`,
+      });
+    }
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Project generation is unavailable until GEMINI_API_KEY is configured on the server.',
+      });
+    }
+    if (!checkGenerationLimit(req, res, 'project')) return;
+
+    try {
+      const response = await ai.models.generateContent({
+        model: APP_MODEL,
+        contents: [{ parts: [{ text: prompt.trim() }] }],
+        config: {
+          responseMimeType: 'application/json',
+          maxOutputTokens: 32768,
+          temperature: 0.2,
+          systemInstruction: `You are Vox Build, a senior full-stack web app engineer.
+Create a complete, runnable web app project from the user's description.
+Return only valid JSON with this exact shape:
+{"name":"short project name","files":[{"path":"relative/file/path","content":"complete UTF-8 file contents"}]}
+
+Implementation requirements:
+- Deliver a polished, working app, not a plan, pseudocode, or TODO placeholders.
+- Include a root index.html, package.json with a "dev" script, and README.md with setup/run instructions.
+- Prefer a simple browser app using Vite, HTML, CSS, and JavaScript unless the requested features need a different web stack.
+- Include all source files required to run the project. Keep the project to at most ${MAX_APP_FILES} text files and at most 1 MB total.
+- Do not include node_modules, .git, binary data, lockfiles, or real credentials. Use .env.example and document required environment variables for any secrets.
+- Do not create malware, credential theft, covert surveillance, unauthorized access, or exploit tooling; offer a safe alternative for those requests.
+- Do not claim features that need a backend, paid service, or external credentials work unless the generated project includes a safe implementation and clearly documents those requirements.
+- Use only relative paths in the files array. Escape JSON strings correctly.`,
+        },
+      });
+      const rawText = response.text?.trim();
+      if (!rawText) {
+        return res.status(502).json({ error: 'Gemini returned no project files. Try a more specific description.' });
+      }
+
+      let project;
+      try {
+        const jsonText = rawText
+          .replace(/^```(?:json)?\s*/i, '')
+          .replace(/\s*```$/, '');
+        project = validateProject(JSON.parse(jsonText));
+      } catch (err) {
+        console.error('[Vox Project Validation Error]', err?.message || err);
+        return res.status(502).json({
+          error: `Vox could not package that project: ${err.message}`,
+        });
+      }
+
+      const archive = createZip(project.name, project.files);
+      const filename = `${project.name}.zip`;
+      res.setHeader('Content-Type', 'application/zip');
+      res.setHeader('Content-Disposition', `attachment; filename="${filename}"`);
+      res.setHeader('X-Project-Filename', filename);
+      res.setHeader('Cache-Control', 'no-store');
+      return res.send(archive);
+    } catch (err) {
+      console.error('[Vox Project Generation Error]', err?.message || err);
+      const status = Number(err?.status || err?.code);
+      const message =
+        status === 401 || status === 403
+          ? 'Gemini authentication failed. Check the server API key and its app-generation access.'
+          : status === 404
+            ? `Project model "${APP_MODEL}" is unavailable. Set GEMINI_APP_MODEL to a supported text model.`
+            : status === 429
+              ? 'Gemini project-generation quota or rate limit reached. Try again later.'
+              : 'Project generation failed. Please try again.';
+      return res.status(status === 429 ? 429 : status === 401 || status === 403 ? status : 502)
+        .json({ error: message });
+    }
+  });
+
+  app.post('/api/media/image', async (req, res) => {
+    const prompt = req.body?.prompt;
+    if (typeof prompt !== 'string' || !prompt.trim()) {
+      return res.status(400).json({ error: 'A non-empty image prompt is required.' });
+    }
+    if (prompt.length > MAX_MEDIA_PROMPT_LENGTH) {
+      return res.status(400).json({
+        error: `Image prompts must be ${MAX_MEDIA_PROMPT_LENGTH} characters or fewer.`,
+      });
+    }
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Image generation is unavailable until GEMINI_API_KEY is configured on the server.',
+      });
+    }
+    if (!checkGenerationLimit(req, res, 'image')) return;
+
+    try {
+      const response = await ai.models.generateContent({
+        model: IMAGE_MODEL,
+        contents: [{ parts: [{ text: prompt.trim() }] }],
+        config: { responseModalities: ['TEXT', 'IMAGE'] },
+      });
+      const parts = response.candidates?.[0]?.content?.parts ?? [];
+      const image = parts.find((part) => part.inlineData?.data)?.inlineData;
+
+      if (!image) {
+        return res.status(502).json({
+          error: 'Gemini did not return an image. Try a different prompt.',
+        });
+      }
+
+      return res.json({
+        mimeType: image.mimeType || 'image/png',
+        data: image.data,
+        text: parts.map((part) => part.text).filter(Boolean).join('\n'),
+      });
+    } catch (err) {
+      console.error('[Vox Image Generation Error]', err?.message || err);
+      const status = Number(err?.status || err?.code);
+      const message =
+        status === 401 || status === 403
+          ? 'Gemini authentication failed. Check the server API key and its image-generation access.'
+          : status === 404
+            ? `Image model "${IMAGE_MODEL}" is unavailable. Set GEMINI_IMAGE_MODEL to a supported image model.`
+            : status === 429
+              ? 'Gemini image-generation quota or rate limit reached. Try again later.'
+              : 'Image generation failed. Please try again.';
+      return res.status(status === 429 ? 429 : status === 401 || status === 403 ? status : 502)
+        .json({ error: message });
+    }
+  });
+
+  app.post('/api/media/video', async (req, res) => {
+    const prompt = req.body?.prompt;
+    if (typeof prompt !== 'string' || !prompt.trim()) {
+      return res.status(400).json({ error: 'A non-empty video prompt is required.' });
+    }
+    if (prompt.length > MAX_MEDIA_PROMPT_LENGTH) {
+      return res.status(400).json({
+        error: `Video prompts must be ${MAX_MEDIA_PROMPT_LENGTH} characters or fewer.`,
+      });
+    }
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Video generation is unavailable until GEMINI_API_KEY is configured on the server.',
+      });
+    }
+    if (!checkGenerationLimit(req, res, 'video')) return;
+
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    let clientClosed = false;
+    res.on('close', () => {
+      clientClosed = !res.writableFinished;
+    });
+
+    const sendEvent = (payload) => {
+      if (!clientClosed && !res.writableEnded) {
+        res.write(`data: ${JSON.stringify(payload)}\n\n`);
+      }
+    };
+
+    try {
+      let operation = await ai.models.generateVideos({
+        model: VIDEO_MODEL,
+        source: { prompt: prompt.trim() },
+      });
+      const deadline = Date.now() + VIDEO_GENERATION_TIMEOUT_MS;
+
+      while (!operation.done && Date.now() < deadline) {
+        if (clientClosed) return;
+        sendEvent({ type: 'status', text: 'Generating your video. This may take a few minutes…' });
+        await new Promise((resolve) => setTimeout(resolve, 10_000));
+        operation = await ai.operations.getVideosOperation({ operation });
+      }
+
+      if (!operation.done) {
+        sendEvent({ type: 'error', error: 'Video generation timed out. Please try again.' });
+        return;
+      }
+      if (clientClosed) return;
+
+      const video = operation.response?.generatedVideos?.[0];
+      if (!video) {
+        sendEvent({ type: 'error', error: 'Gemini did not return a video. Try a different prompt.' });
+        return;
+      }
+
+      const directory = await mkdtemp(path.join(os.tmpdir(), 'vox-video-'));
+      const filePath = path.join(directory, 'generated.mp4');
+      try {
+        await ai.files.download({ file: video, downloadPath: filePath });
+        const id = randomUUID();
+        generatedVideos.set(id, { directory, filePath });
+        const cleanup = setTimeout(() => {
+          generatedVideos.delete(id);
+          rm(directory, { recursive: true, force: true }).catch((err) => {
+            console.error('[Vox Video Cleanup Error]', err?.message || err);
+          });
+        }, TEMP_VIDEO_TTL_MS);
+        cleanup.unref?.();
+        sendEvent({ type: 'done', url: `/api/media/video/${id}` });
+      } catch (err) {
+        await rm(directory, { recursive: true, force: true });
+        throw err;
+      }
+    } catch (err) {
+      console.error('[Vox Video Generation Error]', err?.message || err);
+      const status = Number(err?.status || err?.code);
+      const message =
+        status === 401 || status === 403
+          ? 'Gemini authentication failed. Check the server API key and its video-generation access.'
+          : status === 404
+            ? `Video model "${VIDEO_MODEL}" is unavailable. Set GEMINI_VIDEO_MODEL to a supported video model.`
+            : status === 429
+              ? 'Gemini video-generation quota or rate limit reached. Try again later.'
+              : 'Video generation failed. Please try again.';
+      sendEvent({ type: 'error', error: message });
+    } finally {
+      if (!res.writableEnded) res.end();
+    }
+  });
+
+  app.get('/api/media/video/:id', async (req, res) => {
+    const entry = generatedVideos.get(req.params.id);
+    if (!entry) {
+      return res.status(404).json({
+        error: 'This generated video has expired. Generate it again to download it.',
+      });
+    }
+
+    try {
+      const video = await readFile(entry.filePath);
+      res.setHeader('Content-Type', 'video/mp4');
+      res.setHeader('Content-Disposition', 'inline; filename="vox-video.mp4"');
+      res.setHeader('Cache-Control', 'private, no-store');
+      res.once('finish', () => {
+        generatedVideos.delete(req.params.id);
+        rm(entry.directory, { recursive: true, force: true }).catch((err) => {
+          console.error('[Vox Video Cleanup Error]', err?.message || err);
+        });
+      });
+      return res.send(video);
+    } catch (err) {
+      console.error('[Vox Video Read Error]', err?.message || err);
+      generatedVideos.delete(req.params.id);
+      return res.status(500).json({ error: 'The generated video could not be loaded.' });
+    }
   });
 
   app.post('/api/chat', async (req, res) => {
@@ -104,7 +589,7 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
     }
 
     const sanitizedHistory = messages
-      .slice(-40)
+      .slice(-12)
       .filter(
         (m) =>
           m &&
@@ -114,7 +599,7 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
       )
       .map((m) => ({
         role: m.role,
-        parts: [{ text: m.text.slice(0, 32000) }],
+        parts: [{ text: m.text.slice(0, 4000) }],
       }));
 
     if (
@@ -130,7 +615,7 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
       ? model
       : ALLOWED_MODELS.has(DEFAULT_MODEL)
         ? DEFAULT_MODEL
-        : 'gemini-4-hydrogen';
+        : 'gemini-2.5-flash';
 
     const modeExtra = MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.general;
     const systemInstruction = `${BASE_SYSTEM_INSTRUCTION}\n\nActive focus mode:\n${modeExtra}`;
@@ -160,6 +645,7 @@ export function createApp(overrideApiKey = process.env.GEMINI_API_KEY) {
         contents: sanitizedHistory,
         config: {
           systemInstruction,
+          maxOutputTokens: 2048,
           temperature:
             mode === 'coding' ? 0.35 : mode === 'brainstorm' ? 0.9 : 0.7,
         },

@@ -1,0 +1,258 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { writeFile } from 'node:fs/promises';
+import { inflateRawSync } from 'node:zlib';
+import test from 'node:test';
+import { createApp } from './server.js';
+
+async function startTestServer(t, aiClient = null) {
+  const { app } = createApp(null, aiClient);
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+
+  const address = server.address();
+  return `http://127.0.0.1:${address.port}`;
+}
+
+function postJson(url, body) {
+  return fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+}
+
+test('media endpoints validate prompts and require a configured API key', async (t) => {
+  const baseUrl = await startTestServer(t);
+  const healthResponse = await fetch(`${baseUrl}/api/health`);
+  const health = await healthResponse.json();
+  assert.equal(health.configured, false);
+  assert.equal(health.mediaGeneration, false);
+  assert.equal(health.projectGeneration, false);
+  assert.equal(typeof health.mediaModels.image, 'string');
+  assert.equal(typeof health.mediaModels.video, 'string');
+
+  const imageWithoutPrompt = await postJson(`${baseUrl}/api/media/image`, { prompt: ' ' });
+  assert.equal(imageWithoutPrompt.status, 400);
+
+  const videoWithLongPrompt = await postJson(`${baseUrl}/api/media/video`, {
+    prompt: 'x'.repeat(4001),
+  });
+  assert.equal(videoWithLongPrompt.status, 400);
+
+  const imageWithoutKey = await postJson(`${baseUrl}/api/media/image`, {
+    prompt: 'A blue bird on a branch',
+  });
+  assert.equal(imageWithoutKey.status, 503);
+
+  const videoWithoutKey = await postJson(`${baseUrl}/api/media/video`, {
+    prompt: 'A blue bird flying across a lake',
+  });
+  assert.equal(videoWithoutKey.status, 503);
+
+  const projectWithoutKey = await postJson(`${baseUrl}/api/build-app`, {
+    prompt: 'Build a simple task tracker.',
+  });
+  assert.equal(projectWithoutKey.status, 503);
+});
+
+test('chat streams concise replies using bounded recent context and the fast model', async (t) => {
+  let request;
+  const ai = {
+    models: {
+      generateContentStream: async (params) => {
+        request = params;
+        return (async function* () {
+          yield { text: 'Fast ' };
+          yield { text: 'answer.' };
+        })();
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+  const messages = Array.from({ length: 14 }, (_, index) => ({
+    role: index % 2 === 0 ? 'user' : 'model',
+    text: 'x'.repeat(5000),
+  }));
+  messages.push({ role: 'user', text: 'What is 2 + 2?' });
+
+  const response = await postJson(`${baseUrl}/api/chat`, {
+    messages,
+    model: 'gemini-2.5-flash',
+    mode: 'general',
+  });
+  const body = await response.text();
+
+  assert.equal(response.status, 200);
+  assert.match(body, /"text":"Fast "/);
+  assert.match(body, /"text":"answer\."/);
+  assert.equal(request.model, 'gemini-2.5-flash');
+  assert.equal(request.contents.length, 12);
+  assert.equal(request.contents[0].parts[0].text.length, 4000);
+  assert.equal(request.contents.at(-1).parts[0].text, 'What is 2 + 2?');
+  assert.equal(request.config.maxOutputTokens, 2048);
+});
+
+test('image generation returns media and enforces the per-IP limit', async (t) => {
+  let generationCount = 0;
+  const ai = {
+    models: {
+      generateContent: async (request) => {
+        generationCount += 1;
+        assert.deepEqual(request.config.responseModalities, ['TEXT', 'IMAGE']);
+        return {
+          candidates: [{
+            content: {
+              parts: [{ inlineData: { data: 'aGVsbG8=', mimeType: 'image/png' } }],
+            },
+          }],
+        };
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  for (let i = 0; i < 5; i += 1) {
+    const response = await postJson(`${baseUrl}/api/media/image`, {
+      prompt: 'A blue bird on a branch',
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).data, 'aGVsbG8=');
+  }
+
+  const limited = await postJson(`${baseUrl}/api/media/image`, {
+    prompt: 'One more image',
+  });
+  assert.equal(limited.status, 429);
+  assert.equal(generationCount, 5);
+});
+
+test('video generation returns a downloadable file and enforces the per-IP limit', async (t) => {
+  const videoBytes = Buffer.from('fake mp4 data');
+  let generationCount = 0;
+  const ai = {
+    models: {
+      generateVideos: async () => {
+        generationCount += 1;
+        return {
+          done: true,
+          response: {
+            generatedVideos: [{ video: { videoBytes: videoBytes.toString('base64') } }],
+          },
+        };
+      },
+    },
+    files: {
+      download: async ({ file, downloadPath }) => {
+        assert.equal(file.video.videoBytes, videoBytes.toString('base64'));
+        await writeFile(downloadPath, videoBytes);
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  for (let i = 0; i < 2; i += 1) {
+    const response = await postJson(`${baseUrl}/api/media/video`, {
+      prompt: 'A blue bird flying across a lake',
+    });
+    assert.equal(response.status, 200);
+    const events = (await response.text())
+      .split('\n\n')
+      .map((chunk) => chunk.match(/^data: (.+)$/m)?.[1])
+      .filter(Boolean)
+      .map((event) => JSON.parse(event));
+    const result = events.find((event) => event.type === 'done');
+    assert.ok(result?.url);
+
+    const download = await fetch(new URL(result.url, baseUrl));
+    assert.equal(download.headers.get('content-type'), 'video/mp4');
+    assert.deepEqual(Buffer.from(await download.arrayBuffer()), videoBytes);
+  }
+
+  const limited = await postJson(`${baseUrl}/api/media/video`, {
+    prompt: 'One more video',
+  });
+  assert.equal(limited.status, 429);
+  assert.equal(generationCount, 2);
+});
+
+test('project generation returns a safe ZIP and enforces the per-IP limit', async (t) => {
+  const project = {
+    name: 'Simple Todo',
+    files: [
+      {
+        path: 'package.json',
+        content: JSON.stringify({ name: 'simple-todo', scripts: { dev: 'vite' } }),
+      },
+      { path: 'README.md', content: '# Simple Todo\nRun npm install, then npm run dev.' },
+      { path: 'index.html', content: '<main id="app"></main>' },
+      { path: 'src/main.js', content: 'document.querySelector("#app").textContent = "Todo";' },
+    ],
+  };
+  let generationCount = 0;
+  const ai = {
+    models: {
+      generateContent: async (request) => {
+        generationCount += 1;
+        assert.equal(request.config.responseMimeType, 'application/json');
+        return { text: JSON.stringify(project) };
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  for (let i = 0; i < 3; i += 1) {
+    const response = await postJson(`${baseUrl}/api/build-app`, {
+      prompt: 'Build a simple todo list.',
+    });
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get('content-type'), 'application/zip');
+    assert.equal(response.headers.get('x-project-filename'), 'simple-todo.zip');
+
+    const zip = Buffer.from(await response.arrayBuffer());
+    assert.equal(zip.readUInt32LE(0), 0x04034b50);
+    const filenameLength = zip.readUInt16LE(26);
+    const extraLength = zip.readUInt16LE(28);
+    const compressedSize = zip.readUInt32LE(18);
+    const contentOffset = 30 + filenameLength + extraLength;
+    const firstFilename = zip.toString('utf8', 30, 30 + filenameLength);
+    assert.equal(firstFilename, 'simple-todo/package.json');
+    const packageJson = inflateRawSync(
+      zip.subarray(contentOffset, contentOffset + compressedSize)
+    ).toString('utf8');
+    assert.equal(JSON.parse(packageJson).name, 'simple-todo');
+    assert.notEqual(zip.indexOf(Buffer.from([0x50, 0x4b, 0x01, 0x02])), -1);
+  }
+
+  const limited = await postJson(`${baseUrl}/api/build-app`, {
+    prompt: 'Build another app.',
+  });
+  assert.equal(limited.status, 429);
+  assert.equal(generationCount, 3);
+});
+
+test('project generation rejects unsafe generated file paths', async (t) => {
+  const ai = {
+    models: {
+      generateContent: async () => ({
+        text: JSON.stringify({
+          name: 'Unsafe Project',
+          files: [
+            { path: 'package.json', content: '{"name":"unsafe","scripts":{"dev":"vite"}}' },
+            { path: 'README.md', content: '# Unsafe' },
+            { path: 'index.html', content: '<main></main>' },
+            { path: '../escape.js', content: 'throw new Error("unsafe");' },
+          ],
+        }),
+      }),
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+  const response = await postJson(`${baseUrl}/api/build-app`, {
+    prompt: 'Build an app.',
+  });
+
+  assert.equal(response.status, 502);
+  assert.match((await response.json()).error, /invalid or restricted file path/i);
+});

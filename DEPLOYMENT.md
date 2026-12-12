@@ -1,0 +1,55 @@
+# Web and Google Play release
+
+## Deploy the web app
+
+The app is a Node.js server, not a static site: the Gemini API key must stay on
+the server. The included `render.yaml` can create a Render web service from this
+repository. Set `GEMINI_API_KEY` as a secret in the hosting dashboard, deploy,
+and verify `/api/health` reports `"configured": true`. Do not put the key in
+`public/` or in browser code.
+
+The web app is installable from a supported browser through its web app
+manifest and service worker. It caches the app shell only; chat requests still
+require an internet connection and a configured Gemini API key.
+
+Chat defaults to `gemini-2.5-flash` for quicker responses, streams output as it
+arrives, limits context to the latest 12 messages, and caps each response at
+2,048 tokens. Set `GEMINI_MODEL` to a supported model to change the default.
+
+Image and video generation use the server-side Gemini API key. The defaults are
+`gemini-2.5-flash-image` and `veo-2.0-generate-001`; set `GEMINI_IMAGE_MODEL` or
+`GEMINI_VIDEO_MODEL` to another supported model if needed. Google API billing
+and model availability apply. Anonymous requests are limited per client IP to
+5 images per hour and 2 videos per day. Generated video files are held
+temporarily for download and deleted within 10 minutes.
+
+Use **Build project** to create a downloadable web-app ZIP from a description.
+It uses `GEMINI_APP_MODEL` (default `gemini-2.5-pro`), is limited to 3 projects
+per client IP per hour, and packages up to 40 text files / 1 MB of source.
+Vox does not execute generated code. The resulting app may still need
+installation, configuration, and review before it is run or deployed.
+These generation limits are kept in server memory and reset on restart; use a
+shared rate limiter before running multiple server instances.
+
+## Prepare a Google Play release
+
+The PWA is the web foundation for an Android release. Before publishing, the
+operator must:
+
+1. Deploy to a permanent HTTPS domain and choose the final Android application
+   ID and store listing name.
+2. Provide production-ready 192px and 512px PNG launcher icons and Play Store
+   listing artwork. The included SVG is a source mark, not a Play listing asset.
+3. Package the verified website as an Android Trusted Web Activity (TWA), create
+   a release signing key, and publish an Android App Bundle (`.aab`).
+4. Serve the Digital Asset Links file at
+   `https://<your-domain>/.well-known/assetlinks.json` using the final package
+   ID and signing certificate fingerprint.
+5. Complete Play Console setup, including app content, data safety, target API
+   requirements, and a public privacy policy URL. Review `/privacy.html` against
+   the final services and policies before submitting.
+
+The repository's existing sitemap references a Railway URL. Update
+`public/sitemap.xml` to the final canonical domain once hosting is chosen.
+Actual store publication requires the service owner's domain and Google Play
+Console access; those credentials are not stored in this repository.

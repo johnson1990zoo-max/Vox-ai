@@ -96,6 +96,8 @@ html, body {
 .ghost-danger-btn { display: flex; align-items: center; gap: 8px; width: 100%; padding: 9px 10px; border-radius: 10px; border: none; background: transparent; color: var(--text-muted); font-family: inherit; font-size: 0.83rem; cursor: pointer; }
 .ghost-danger-btn svg { width: 15px; height: 15px; }
 .ghost-danger-btn:hover { color: #fca5a5; background: rgba(239, 68, 68, 0.1); }
+.privacy-link { display: block; padding: 8px 10px 0; color: var(--text-muted); font-size: 0.75rem; text-decoration: none; }
+.privacy-link:hover { color: var(--text-secondary); text-decoration: underline; }
 
 /* Main Workspace */
 .chat-main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100dvh; }
@@ -156,6 +158,8 @@ html, body {
 .message-row.assistant .message-body-wrap { flex: 1; min-width: 0; }
 .message-row.assistant .message-bubble { padding: 14px 18px; background: var(--bg-surface); border: 1px solid var(--border-subtle); backdrop-filter: blur(14px); color: var(--text-primary); }
 .message-row.assistant.error .message-bubble { border-color: rgba(248, 113, 113, 0.45); background: rgba(127, 29, 29, 0.22); color: #fecaca; }
+.generated-image, .generated-video { display: block; width: min(720px, 100%); max-height: 70vh; margin-top: 10px; border: 1px solid var(--border-subtle); border-radius: 14px; object-fit: contain; background: #090b14; }
+.media-download-link { display: inline-block; margin-top: 8px; color: var(--blue); font-size: 0.82rem; }
 
 .edit-box { width: min(560px, 82vw); display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--border-glow); background: var(--bg-elevated); }
 .edit-box textarea { width: 100%; border: none; background: transparent; color: var(--text-primary); font-family: inherit; font-size: 0.94rem; line-height: 1.5; resize: vertical; outline: none; }
@@ -205,6 +209,11 @@ html, body {
 .send-btn svg { width: 19px; height: 19px; }
 .send-btn:disabled { opacity: 0.35; cursor: not-allowed; box-shadow: none; }
 .send-btn:not(:disabled):hover { transform: scale(1.04); filter: brightness(1.08); }
+.composer-actions { display: flex; align-items: center; gap: 6px; flex-shrink: 0; }
+.media-gen-btn { height: 40px; display: inline-flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--border-subtle); border-radius: 12px; background: rgba(255, 255, 255, 0.04); color: var(--text-secondary); font-family: inherit; font-size: 0.78rem; cursor: pointer; }
+.media-gen-btn svg { width: 17px; height: 17px; }
+.media-gen-btn:hover:not(:disabled) { color: var(--text-primary); border-color: var(--border-glow); background: rgba(139, 92, 246, 0.12); }
+.media-gen-btn:disabled { opacity: 0.4; cursor: not-allowed; }
 .composer-hint { max-width: 820px; margin: 8px auto 0; display: flex; justify-content: center; gap: 8px; font-size: 0.74rem; color: var(--text-muted); }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }
@@ -224,3 +233,8 @@ html, body {
   .composer-wrap { padding: 10px 12px calc(12px + env(safe-area-inset-bottom)); }
   .composer-hint { display: none; }
   }
+
+@media (max-width: 520px) {
+  .media-gen-btn { width: 40px; padding: 0; justify-content: center; }
+  .media-gen-btn span { display: none; }
+}
