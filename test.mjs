@@ -23,6 +23,32 @@ function postJson(url, body) {
   });
 }
 
+const TEST_CHAT_MODELS = [
+  {
+    name: 'models/gemini-2.5-flash',
+    displayName: 'Gemini 2.5 Flash',
+    supportedActions: ['generateContent'],
+  },
+  {
+    name: 'models/gemini-2.5-flash-lite',
+    displayName: 'Gemini 2.5 Flash-Lite',
+    supportedActions: ['generateContent'],
+  },
+  {
+    name: 'models/gemini-2.5-pro',
+    displayName: 'Gemini 2.5 Pro',
+    supportedActions: ['generateContent'],
+  },
+];
+
+function createModelPager(models = TEST_CHAT_MODELS) {
+  return {
+    async *[Symbol.asyncIterator]() {
+      yield* models;
+    },
+  };
+}
+
 test('media endpoints validate prompts and require a configured API key', async (t) => {
   const baseUrl = await startTestServer(t);
   const healthResponse = await fetch(`${baseUrl}/api/health`);
@@ -30,13 +56,10 @@ test('media endpoints validate prompts and require a configured API key', async 
   assert.equal(health.configured, false);
   assert.equal(health.mediaGeneration, false);
   assert.equal(health.projectGeneration, false);
-  assert.deepEqual(health.models, [
-    'gemini-2.5-flash',
-    'gemini-2.5-flash-lite',
-    'gemini-2.5-pro',
-  ]);
   assert.equal(typeof health.mediaModels.image, 'string');
   assert.equal(typeof health.mediaModels.video, 'string');
+  const modelsResponse = await fetch(`${baseUrl}/api/models`);
+  assert.equal(modelsResponse.status, 503);
 
   const imageWithoutPrompt = await postJson(`${baseUrl}/api/media/image`, { prompt: ' ' });
   assert.equal(imageWithoutPrompt.status, 400);
@@ -66,6 +89,7 @@ test('chat streams concise replies using bounded recent context and the fast mod
   let request;
   const ai = {
     models: {
+      list: async () => createModelPager(),
       generateContentStream: async (params) => {
         request = params;
         return (async function* () {
@@ -103,6 +127,7 @@ test('chat falls back to the default model for unsupported model IDs', async (t)
   let selectedModel;
   const ai = {
     models: {
+      list: async () => createModelPager(),
       generateContentStream: async ({ model }) => {
         selectedModel = model;
         return (async function* () {
@@ -123,12 +148,48 @@ test('chat falls back to the default model for unsupported model IDs', async (t)
   assert.equal(selectedModel, 'gemini-2.5-flash');
 });
 
+test('model discovery returns only Gemini models supporting chat', async (t) => {
+  const ai = {
+    models: {
+      list: async () => createModelPager([
+        {
+          name: 'models/gemini-3.8-flash',
+          displayName: 'Gemini 3.8 Flash',
+          supportedActions: ['generateContent'],
+        },
+        {
+          name: 'models/gemini-embedding-latest',
+          displayName: 'Gemini Embedding',
+          supportedActions: ['embedContent'],
+        },
+        {
+          name: 'models/veo-latest',
+          displayName: 'Veo',
+          supportedActions: ['generateVideos'],
+        },
+      ]),
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+
+  const response = await fetch(`${baseUrl}/api/models`);
+  const result = await response.json();
+
+  assert.equal(response.status, 200);
+  assert.deepEqual(result.models, [{
+    id: 'gemini-3.8-flash',
+    displayName: 'Gemini 3.8 Flash',
+  }]);
+  assert.equal(result.defaultModel, 'gemini-3.8-flash');
+});
+
 test('chat forwards recent screenshots to Gemini and rejects invalid image data', async (t) => {
   const pngData = (suffix) =>
     Buffer.from([137, 80, 78, 71, 13, 10, 26, 10, suffix]).toString('base64');
   let request;
   const ai = {
     models: {
+      list: async () => createModelPager(),
       generateContentStream: async (params) => {
         request = params;
         return (async function* () {

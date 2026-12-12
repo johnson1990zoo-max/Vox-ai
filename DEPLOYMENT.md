@@ -12,9 +12,11 @@ The web app is installable from a supported browser through its web app
 manifest and service worker. It caches the app shell only; chat requests still
 require an internet connection and a configured Gemini API key.
 
-Chat defaults to `gemini-2.5-flash` for quicker responses, streams output as it
-arrives, limits context to the latest 12 messages, and caps each response at
-2,048 tokens. Set `GEMINI_MODEL` to a supported model to change the default.
+Chat discovers models available to the configured API key and only offers those
+that support text generation. It prefers `GEMINI_MODEL` when that model is
+available, otherwise it selects an available Flash model. Replies stream as
+they arrive, context is limited to the latest 12 messages, and responses are
+capped at 2,048 tokens.
 Users can attach or paste up to four PNG, JPEG, or WebP screenshots (4 MB each)
 and ask questions about them. Image data is sent to Gemini with the chat context
 and is not persisted in browser conversation storage.

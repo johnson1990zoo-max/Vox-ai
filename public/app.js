@@ -17,6 +17,7 @@
   const modelSelect = document.getElementById('modelSelect');
   const exportChatBtn = document.getElementById('exportChatBtn');
   const configBanner = document.getElementById('configBanner');
+  const modelBanner = document.getElementById('modelBanner');
 
   const messagesContainer = document.getElementById('messagesContainer');
   const welcomeScreen = document.getElementById('welcomeScreen');
@@ -1224,6 +1225,41 @@
       }
     })
     .catch(() => {});
+
+  fetch('/api/models')
+    .then(async (response) => {
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error(data.error || `Model lookup failed (${response.status})`);
+      }
+      return data;
+    })
+    .then((data) => {
+      const availableModels = Array.isArray(data.models) ? data.models : [];
+      if (availableModels.length === 0) {
+        throw new Error('No chat models are available to this API key.');
+      }
+
+      const preferredModel = modelSelect.value;
+      modelSelect.replaceChildren();
+      availableModels.forEach((model) => {
+        const option = document.createElement('option');
+        option.value = model.id;
+        option.textContent = model.displayName || model.id;
+        modelSelect.appendChild(option);
+      });
+      modelSelect.value = availableModels.some((model) => model.id === preferredModel)
+        ? preferredModel
+        : data.defaultModel;
+      savePreferences();
+      modelBanner.classList.add('hidden');
+    })
+    .catch((err) => {
+      console.error('Vox could not load available chat models:', err);
+      modelBanner.textContent =
+        'Could not load models available to this API key. Check the key’s model access and reload.';
+      modelBanner.classList.remove('hidden');
+    });
 
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {

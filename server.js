@@ -25,6 +25,7 @@ const MAX_APP_TOTAL_BYTES = 1024 * 1024;
 const MAX_SCREENSHOTS_PER_REQUEST = 4;
 const MAX_SCREENSHOT_BYTES = 4 * 1024 * 1024;
 const MAX_SCREENSHOTS_TOTAL_BYTES = 16 * 1024 * 1024;
+const MODEL_LIST_CACHE_MS = 5 * 60 * 1000;
 const VIDEO_GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
 const TEMP_VIDEO_TTL_MS = 10 * 60 * 1000;
 const generatedVideos = new Map();
@@ -196,12 +197,6 @@ function validateProject(project) {
   return { name, files };
 }
 
-export const ALLOWED_MODELS = new Set([
-  'gemini-2.5-flash',
-  'gemini-2.5-flash-lite',
-  'gemini-2.5-pro',
-]);
-
 const MODE_INSTRUCTIONS = {
   general:
     'Adapt naturally to the request—be clear, thorough, and concise without unnecessary fluff.',
@@ -238,6 +233,9 @@ export function createApp(
   const app = express();
   const apiKey = overrideApiKey?.trim();
   const ai = aiClientOverride || (apiKey ? new GoogleGenAI({ apiKey }) : null);
+  let cachedChatModels = null;
+  let chatModelsExpiresAt = 0;
+  let chatModelsRequest = null;
   const generationRequests = new Map();
   const generationRateLimits = {
     image: { limit: 5, windowMs: 60 * 60 * 1000 },
@@ -285,6 +283,50 @@ export function createApp(
     return true;
   };
 
+  const getAvailableChatModels = async () => {
+    if (cachedChatModels && Date.now() < chatModelsExpiresAt) {
+      return cachedChatModels;
+    }
+    if (chatModelsRequest) return chatModelsRequest;
+
+    chatModelsRequest = (async () => {
+      const pager = await ai.models.list({ config: { pageSize: 100 } });
+      const models = [];
+      for await (const model of pager) {
+        const id = model.name?.replace(/^models\//, '');
+        if (
+          id?.startsWith('gemini-') &&
+          model.supportedActions?.includes('generateContent')
+        ) {
+          models.push({
+            id,
+            displayName: model.displayName || id,
+          });
+        }
+      }
+
+      if (models.length === 0) {
+        throw new Error('No Gemini chat models are available to this API key.');
+      }
+
+      cachedChatModels = models.sort((a, b) => a.id.localeCompare(b.id));
+      chatModelsExpiresAt = Date.now() + MODEL_LIST_CACHE_MS;
+      return cachedChatModels;
+    })();
+
+    try {
+      return await chatModelsRequest;
+    } finally {
+      chatModelsRequest = null;
+    }
+  };
+
+  const getDefaultChatModel = (models) =>
+    models.find((model) => model.id === DEFAULT_MODEL)?.id ||
+    models.find((model) => model.id.includes('flash') && !model.id.includes('lite'))?.id ||
+    models.find((model) => model.id.includes('flash-lite'))?.id ||
+    models[0].id;
+
   app.set('trust proxy', 1);
 
   app.use(
@@ -325,11 +367,32 @@ export function createApp(
       projectGeneration: Boolean(ai),
       mediaModels: { image: IMAGE_MODEL, video: VIDEO_MODEL },
       projectModel: APP_MODEL,
-      defaultModel: ALLOWED_MODELS.has(DEFAULT_MODEL)
-        ? DEFAULT_MODEL
-        : 'gemini-2.5-flash',
-      models: Array.from(ALLOWED_MODELS),
     });
+  });
+
+  app.get('/api/models', async (_req, res) => {
+    if (!ai) {
+      return res.status(503).json({
+        error: 'Gemini models are unavailable until GEMINI_API_KEY is configured on the server.',
+      });
+    }
+
+    try {
+      const models = await getAvailableChatModels();
+      return res.json({
+        models,
+        defaultModel: getDefaultChatModel(models),
+      });
+    } catch (err) {
+      console.error('[Vox Model Discovery Error]', err?.message || err);
+      const status = Number(err?.status || err?.code);
+      const message =
+        status === 401 || status === 403
+          ? 'Gemini authentication failed. Check the server API key.'
+          : 'Vox could not list chat models available to this API key.';
+      return res.status(status === 401 || status === 403 ? status : 502)
+        .json({ error: message });
+    }
   });
 
   app.post('/api/build-app', async (req, res) => {
@@ -697,11 +760,19 @@ Implementation requirements:
       });
     }
 
-    const selectedModel = ALLOWED_MODELS.has(model)
+    let availableModels;
+    try {
+      availableModels = await getAvailableChatModels();
+    } catch (err) {
+      console.error('[Vox Model Discovery Error]', err?.message || err);
+      return res.status(502).json({
+        error: 'Vox could not find a chat model available to this API key.',
+      });
+    }
+    const defaultModel = getDefaultChatModel(availableModels);
+    const selectedModel = availableModels.some((availableModel) => availableModel.id === model)
       ? model
-      : ALLOWED_MODELS.has(DEFAULT_MODEL)
-        ? DEFAULT_MODEL
-        : 'gemini-2.5-flash';
+      : defaultModel;
 
     const modeExtra = MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.general;
     const systemInstruction = `${BASE_SYSTEM_INSTRUCTION}\n\nActive focus mode:\n${modeExtra}`;
