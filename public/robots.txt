@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://vox-ai-production-8bb3dccb.up.railway.app/sitemap.xml

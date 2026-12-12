@@ -54,7 +54,8 @@ operator must:
    requirements, and a public privacy policy URL. Review `/privacy.html` against
    the final services and policies before submitting.
 
-The repository's existing sitemap references a Railway URL. Update
-`public/sitemap.xml` to the final canonical domain once hosting is chosen.
+The canonical URL, structured data, `public/robots.txt`, and
+`public/sitemap.xml` currently reference the Railway URL. Update those URLs to
+the final canonical domain if the site moves to a custom domain.
 Actual store publication requires the service owner's domain and Google Play
 Console access; those credentials are not stored in this repository.
