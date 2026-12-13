@@ -13,7 +13,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
-const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
+const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
 const VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'veo-2.0-generate-001';
 const APP_MODEL = process.env.GEMINI_APP_MODEL || 'gemini-2.5-pro';
@@ -296,6 +296,7 @@ export function createApp(
         const id = model.name?.replace(/^models\//, '');
         if (
           id?.startsWith('gemini-') &&
+          !/image|tts|audio|live|embedding|veo|imagen/i.test(id) &&
           model.supportedActions?.includes('generateContent')
         ) {
           models.push({
@@ -829,7 +830,7 @@ Implementation requirements:
           });
           break;
         } catch (err) {
-          if (Number(err?.status || err?.code) !== 404) throw err;
+          if (![404, 429].includes(Number(err?.status || err?.code))) throw err;
           failedModels.add(activeModel);
           lastModelError = err;
         }
