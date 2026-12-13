@@ -132,17 +132,59 @@
       .replace(/"/g, '&quot;');
   }
 
+  function extractMath(text) {
+    const items = [];
+    const stash = (tex, display) => {
+      items.push({ tex, display });
+      return `@@VOXMATH${items.length - 1}@@`;
+    };
+    // Keep code untouched.
+    const codeParts = [];
+    let out = text.replace(/```[\s\S]*?```|`[^`\n]*`/g, (m) => {
+      codeParts.push(m);
+      return `@@VOXCODE${codeParts.length - 1}@@`;
+    });
+    out = out
+      .replace(/\$\$([\s\S]+?)\$\$/g, (_, t) => stash(t, true))
+      .replace(/\\\[([\s\S]+?)\\\]/g, (_, t) => stash(t, true))
+      .replace(/\\\(([\s\S]+?)\\\)/g, (_, t) => stash(t, false))
+      .replace(/(?<![\\$\w])\$(?!\s)([^$\n]+?)(?<!\s)\$(?![\d$])/g, (_, t) =>
+        stash(t, false)
+      );
+    out = out.replace(/@@VOXCODE(\d+)@@/g, (_, i) => codeParts[Number(i)]);
+    return { text: out, items };
+  }
+
+  function restoreMath(html, items) {
+    return html.replace(/@@VOXMATH(\d+)@@/g, (match, i) => {
+      const item = items[Number(i)];
+      if (!item) return match;
+      if (!window.katex) return escapeHtml(item.tex);
+      try {
+        return window.katex.renderToString(item.tex.trim(), {
+          displayMode: item.display,
+          throwOnError: false,
+          output: 'html',
+        });
+      } catch {
+        return escapeHtml(item.tex);
+      }
+    });
+  }
+
   function renderMarkdown(rawText) {
     if (!rawText) return '';
 
+    const math = extractMath(rawText);
     let html;
     if (window.marked && window.DOMPurify) {
-      html = window.DOMPurify.sanitize(window.marked.parse(rawText), {
+      html = window.DOMPurify.sanitize(window.marked.parse(math.text), {
         ADD_ATTR: ['target', 'rel'],
       });
     } else {
-      html = `<p>${escapeHtml(rawText).replace(/\n/g, '<br>')}</p>`;
+      html = `<p>${escapeHtml(math.text).replace(/\n/g, '<br>')}</p>`;
     }
+    html = restoreMath(html, math.items);
 
     const template = document.createElement('template');
     template.innerHTML = html;
