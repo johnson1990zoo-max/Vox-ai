@@ -130,7 +130,7 @@ test('chat streams concise replies using bounded recent context and the fast mod
   assert.equal(request.contents.length, 12);
   assert.equal(request.contents[0].parts[0].text.length, 4000);
   assert.equal(request.contents.at(-1).parts[0].text, 'What is 2 + 2?');
-  assert.equal(request.config.maxOutputTokens, 2048);
+  assert.equal(request.config.maxOutputTokens, 4096);
 });
 
 test('chat falls back to the default model for unsupported model IDs', async (t) => {
@@ -558,4 +558,34 @@ test('video planner returns a storyboard from the model and reports failures', a
 
   const noKey = await startTestServer(t);
   assert.equal((await postJson(`${noKey}/api/video/plan`, { prompt: 'x' })).status, 503);
+});
+
+test('SEO files use the Vox AI canonical domain', async (t) => {
+  const { app } = createApp(null, null);
+  const server = app.listen(0);
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const base = `http://127.0.0.1:${server.address().port}`;
+  const robots = await (await fetch(`${base}/robots.txt`)).text();
+  assert.match(robots, /Sitemap: https:\/\/voxai\.up\.railway\.app\/sitemap\.xml/);
+  const sitemap = await (await fetch(`${base}/sitemap.xml`)).text();
+  assert.match(sitemap, /<loc>https:\/\/voxai\.up\.railway\.app\/<\/loc>/);
+  assert.doesNotMatch(sitemap, /vox-ai-production/);
+  const html = await (await fetch(`${base}/`)).text();
+  assert.match(html, /rel="canonical" href="https:\/\/voxai\.up\.railway\.app\/"/);
+  assert.match(html, /google-site-verification/);
+  assert.match(html, /FAQPage/);
+});
+
+test('MP4 conversion validates its input', async (t) => {
+  const { app } = createApp(null, null);
+  const server = app.listen(0);
+  t.after(() => server.close());
+  await once(server, 'listening');
+  const response = await fetch(`http://127.0.0.1:${server.address().port}/api/video/convert`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'video/webm' },
+    body: Buffer.from('tiny'),
+  });
+  assert.equal(response.status, 400);
 });

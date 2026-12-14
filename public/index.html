@@ -6,23 +6,29 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, viewport-fit=cover"
     />
-    <title>Vox AI Assistant — Chat, Create Images, Videos &amp; Apps</title>
+    <title>Vox AI — Free AI Assistant for Chat, Images, Cinematic Videos &amp; Apps</title>
     <meta
       name="description"
-      content="Meet Vox AI: chat, ask questions about screenshots, create images and videos, and build web app projects with Google's Gemini AI."
+      content="Vox AI is a free AI assistant: chat naturally, ask about screenshots, generate images, make cinematic multi-scene MP4 videos in your browser, and build web app projects."
     />
     <meta name="robots" content="index, follow" />
-    <link rel="canonical" href="https://vox-ai-production-8bb3dccb.up.railway.app/" />
+    <link rel="canonical" href="https://voxai.up.railway.app/" />
     <meta property="og:type" content="website" />
-    <meta property="og:site_name" content="Vox AI Assistant" />
-    <meta property="og:title" content="Vox AI Assistant — Chat, Create Images, Videos &amp; Apps" />
+    <meta property="og:site_name" content="Vox AI" />
+    <meta property="og:title" content="Vox AI — Free AI Assistant for Chat, Images, Cinematic Videos &amp; Apps" />
     <meta
       property="og:description"
       content="Chat with Gemini AI, ask about screenshots, create images and videos, and build web app projects."
     />
-    <meta property="og:url" content="https://vox-ai-production-8bb3dccb.up.railway.app/" />
+    <meta property="og:url" content="https://voxai.up.railway.app/" />
     <meta name="twitter:card" content="summary" />
-    <meta name="twitter:title" content="Vox AI Assistant — Chat, Create Images, Videos &amp; Apps" />
+    <meta property="og:image" content="https://voxai.up.railway.app/icons/vox-512.png" />
+    <meta property="og:locale" content="en_US" />
+    <meta name="twitter:image" content="https://voxai.up.railway.app/icons/vox-512.png" />
+    <meta name="application-name" content="Vox AI" />
+    <meta name="apple-mobile-web-app-title" content="Vox AI" />
+    <meta name="keywords" content="Vox AI, AI assistant, free AI chat, AI image generator, cinematic video maker, MP4 video generator, Gemini" />
+    <meta name="twitter:title" content="Vox AI — Free AI Assistant for Chat, Images, Cinematic Videos &amp; Apps" />
     <meta
       name="twitter:description"
       content="Chat with Gemini AI, ask about screenshots, create images and videos, and build web app projects."
@@ -31,13 +37,56 @@
     <script type="application/ld+json">
       {
         "@context": "https://schema.org",
-        "@type": "WebApplication",
-        "name": "Vox AI Assistant",
-        "alternateName": "Vox AI",
-        "url": "https://vox-ai-production-8bb3dccb.up.railway.app/",
-        "description": "An AI assistant for chat, screenshot questions, image and video generation, and web app project creation.",
-        "applicationCategory": "ProductivityApplication",
-        "operatingSystem": "Any"
+        "@graph": [
+          {
+            "@type": "WebSite",
+            "@id": "https://voxai.up.railway.app/#website",
+            "url": "https://voxai.up.railway.app/",
+            "name": "Vox AI",
+            "inLanguage": "en"
+          },
+          {
+            "@type": "Organization",
+            "@id": "https://voxai.up.railway.app/#org",
+            "name": "Vox AI",
+            "url": "https://voxai.up.railway.app/",
+            "logo": "https://voxai.up.railway.app/icons/vox-512.png"
+          },
+          {
+            "@type": "WebApplication",
+            "@id": "https://voxai.up.railway.app/#app",
+            "name": "Vox AI",
+            "alternateName": "Vox AI Assistant",
+            "url": "https://voxai.up.railway.app/",
+            "description": "A free AI assistant for chat, screenshot questions, image generation, cinematic MP4 video creation and web app project building.",
+            "applicationCategory": "ProductivityApplication",
+            "operatingSystem": "Any",
+            "browserRequirements": "Requires JavaScript",
+            "isAccessibleForFree": true,
+            "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
+            "publisher": { "@id": "https://voxai.up.railway.app/#org" }
+          },
+          {
+            "@type": "FAQPage",
+            "mainEntity": [
+              {
+                "@type": "Question",
+                "name": "Is Vox AI free?",
+                "acceptedAnswer": { "@type": "Answer", "text": "Yes. Vox AI is free to use and needs no account or subscription." }
+              },
+              {
+                "@type": "Question",
+                "name": "Does Vox AI make realistic AI video?",
+                "acceptedAnswer": { "@type": "Answer", "text": "No. The Video studio renders stylized cinematic motion-graphics scenes in your browser, with camera moves, transitions, lighting and effects, and exports MP4. It is not photorealistic AI-generated footage." }
+              },
+              {
+                "@type": "Question",
+                "name": "Can Vox AI generate images?",
+                "acceptedAnswer": { "@type": "Answer", "text": "Yes. Describe an image in the chat or use the Image button, then view it in the conversation and save it." }
+              }
+            ]
+          }
+        ]
       }
     </script>
     <link rel="manifest" href="/manifest.webmanifest" />
@@ -70,6 +119,7 @@
       <div class="grid-overlay"></div>
     </div>
 
+    <noscript><p style="padding:24px;color:#fff">Vox AI is a free AI assistant for chat, image generation, cinematic MP4 videos and web app building. Please enable JavaScript to use it.</p></noscript>
     <div class="app-shell">
       <div id="sidebarBackdrop" class="sidebar-backdrop" aria-hidden="true"></div>
 
@@ -107,7 +157,7 @@
               </svg>
             </div>
             <div>
-              <span class="brand-name">Vox</span>
+              <span class="brand-name">Vox AI</span>
               <span class="brand-tag">Gemini AI</span>
             </div>
           </div>
@@ -173,7 +223,7 @@
                 <path d="M4 6h16M4 12h16M4 18h16" stroke-linecap="round" />
               </svg>
             </button>
-            <h1 id="activeChatTitle" class="chat-title">New conversation</h1>
+            <div id="activeChatTitle" class="chat-title" role="heading" aria-level="2">New conversation</div>
           </div>
 
           <div class="top-bar-controls">
@@ -231,9 +281,9 @@
             <div class="welcome-orb" aria-hidden="true">
               <div class="welcome-orb-inner">V</div>
             </div>
-            <h2 class="welcome-heading">
-              Hello, I'm <span class="gradient-text">Vox</span>
-            </h2>
+            <h1 class="welcome-heading">
+              Hello, I'm <span class="gradient-text">Vox AI</span>
+            </h1>
             <p class="welcome-sub">
               Ask me anything—or attach or paste a screenshot and ask Vox about it.
               Vox can also help with tough concepts, drafting, coding,

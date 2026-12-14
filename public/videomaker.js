@@ -433,9 +433,28 @@
     await stopped;
     stream.getTracks().forEach((track) => track.stop());
 
-    const blob = new Blob(chunks, { type: format.mime.split(';')[0] });
+    let blob = new Blob(chunks, { type: format.mime.split(';')[0] });
     if (blob.size === 0) throw new Error('The browser produced an empty video. Please try again.');
-    return { blob, mime: blob.type, ext: format.ext, config };
+    let ext = format.ext;
+    if (ext === 'webm') {
+      // Many browsers only record WebM; ask the server (free ffmpeg) for a real MP4.
+      try {
+        onProgress?.(1, 'Converting to MP4…');
+        const res = await fetch('/api/video/convert', {
+          method: 'POST',
+          headers: { 'Content-Type': 'video/webm' },
+          body: blob,
+          signal,
+        });
+        if (res.ok) {
+          const mp4 = await res.blob();
+          if (mp4.size > 0) { blob = new Blob([mp4], { type: 'video/mp4' }); ext = 'mp4'; }
+        }
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+      }
+    }
+    return { blob, mime: blob.type, ext, config };
   }
 
   // ---------- Studio UI ----------
@@ -647,8 +666,9 @@
         const result = await render(config, {
           canvas: els.canvas,
           signal: state.abort.signal,
-          onProgress: (p) => {
+          onProgress: (p, label) => {
             els.progress.value = p;
+            if (label) els.status.textContent = label;
           },
         });
         els.status.textContent = '';

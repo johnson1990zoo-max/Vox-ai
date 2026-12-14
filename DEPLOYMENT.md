@@ -59,3 +59,10 @@ The canonical URL, structured data, `public/robots.txt`, and
 the final canonical domain if the site moves to a custom domain.
 Actual store publication requires the service owner's domain and Google Play
 Console access; those credentials are not stored in this repository.
+
+## Railway, MP4 export and Google Search Console
+
+- Railway runs `npm install` then `npm start`; no new variables are required. The existing `GEMINI_API_KEY` is unchanged.
+- MP4 export: browsers that only record WebM post the recording to `POST /api/video/convert`, which converts it with the free `ffmpeg-static` package (optional dependency). If it is unavailable, `/api/health` reports `"mp4Export": false` and users keep the WebM file.
+- Canonical site: `https://voxai.up.railway.app` (in `public/index.html`, `robots.txt`, `sitemap.xml`). Update these if the domain changes.
+- Search Console: add the URL-prefix property `https://voxai.up.railway.app/`. The HTML-tag verification meta (`google-site-verification`) is already in `public/index.html`; if Google issues a different token, replace its content value. Then submit `https://voxai.up.railway.app/sitemap.xml`.
