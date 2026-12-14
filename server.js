@@ -885,6 +885,9 @@ Implementation requirements:
     } catch (err) {
       console.error('[Vox Video Generation Error]', err?.message || err);
       const status = Number(err?.status || err?.code);
+      const upstream = String(err?.message || '')
+        .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+        .slice(0, 400);
       const message =
         status === 401 || status === 403
           ? 'Google rejected the request. Real AI video (Gemini Omni) requires a valid GEMINI_API_KEY from a billing-enabled (paid-tier) Google project; free-tier keys cannot generate video.'
@@ -895,7 +898,10 @@ Implementation requirements:
               : status === 400
                 ? 'Google rejected this video request (invalid prompt, image or settings). Try changing it.'
                 : 'Video generation failed. Please try again.';
-      sendEvent({ type: 'error', error: message });
+      sendEvent({
+        type: 'error',
+        error: upstream && status ? `${message} Google said (HTTP ${status}): ${upstream}` : message,
+      });
     } finally {
       if (!res.writableEnded) res.end();
     }
