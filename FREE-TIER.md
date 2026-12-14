@@ -15,3 +15,12 @@ with billing OFF (a Google project with billing enabled would charge for Gemini 
 Gemini image models are NOT free on the Gemini API (free tier "Not available"), so they are not used.
 Quotas reset at 00:00 UTC for Cloudflare. Out-of-quota replies show the reset time.
 Free Gemini tier input may be used by Google to improve products.
+
+## Zero-cost mode (always on, no switch)
+
+- Gemini: only free-tier text/vision models (`gemini-N-flash`, `-flash-lite`, `gemma-*`) can be chosen. Pro, image, video and TTS models are filtered out, including for project generation (`GEMINI_APP_MODEL` is ignored unless free).
+- Groq and Cloudflare: models must be on the allowlist in `providers.js`; an env override outside it is ignored with a warning.
+- Image generation: Gemini image models are removed; only Cloudflare FLUX on the free plan.
+- Video: before every request Vox reads the Magic Hour account and blocks unless tier is `free`, Auto Reload is `disabled` and credits cover the clip. If the account cannot be read, video is blocked. `GET /api/video/credits` reports this and the modal shows it.
+- Provider quota or payment errors (429 / 402) become a friendly "free allowance used up, resets 00:00 UTC" message. No request is ever retried on a different, paid model.
+- Limit: Vox cannot detect whether the Google project behind `GEMINI_API_KEY` has billing enabled. Use a key from a project with billing off.

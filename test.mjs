@@ -628,7 +628,7 @@ test('Magic Hour client creates a free-plan job, polls it and downloads the MP4'
   const fetchImpl = async (url, init = {}) => {
     calls.push({ url: String(url), method: init.method || 'GET', auth: init.headers?.Authorization, body: init.body });
     const json = (body) => new Response(JSON.stringify(body), { status: 200 });
-    if (String(url).endsWith('/account')) return json({ credits: 300 });
+    if (String(url).endsWith('/account')) return json({ credits: 300, tier: 'free', auto_reload: { status: 'disabled' } });
     if (String(url).endsWith('/text-to-video')) return json({ id: 'p1', credits_charged: 120 });
     if (String(url).endsWith('/video-projects/p1')) {
       polls += 1;
@@ -655,7 +655,7 @@ test('Magic Hour client creates a free-plan job, polls it and downloads the MP4'
 });
 
 test('AI video refuses when credits are short, and validates free-plan limits', async (t) => {
-  const fetchImpl = async (url) => new Response(JSON.stringify({ credits: 10 }), { status: 200 });
+  const fetchImpl = async (url) => new Response(JSON.stringify({ credits: 10, tier: 'free', auto_reload: { status: 'disabled' } }), { status: 200 });
   const { app } = createApp(null, null, { magicHourKey: 'k', video: { fetchImpl, apiBase: 'https://mh.test/v1' } });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -666,5 +666,52 @@ test('AI video refuses when credits are short, and validates free-plan limits', 
   assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', image: { mimeType: 'image/png', data: 'AAAA' } })).status, 400);
   const short = await postJson(`${baseUrl}/api/media/video`, { prompt: 'x' });
   assert.equal(short.status, 402);
-  assert.match((await short.json()).error, /Not enough Magic Hour credits/);
+  assert.match((await short.json()).error, /Free video credits are used up/);
+});
+
+test('zero-cost mode blocks video on paid accounts, Auto Reload and unreadable accounts, and never calls the generation endpoint', async (t) => {
+  const cases = [
+    [{ credits: 9999, tier: 'creator', auto_reload: { status: 'disabled' } }, 402, /paid plan/],
+    [{ credits: 9999, tier: 'free', auto_reload: { status: 'active' } }, 402, /Auto Reload/],
+    [{ credits: 9999, tier: 'free' }, 402, /Auto Reload/],
+    [null, 503, /could not confirm/],
+  ];
+  for (const [account, status, pattern] of cases) {
+    let created = false;
+    const fetchImpl = async (url) => {
+      if (String(url).endsWith('/text-to-video')) created = true;
+      if (String(url).endsWith('/account')) {
+        return account ? new Response(JSON.stringify(account), { status: 200 }) : new Response('{}', { status: 500 });
+      }
+      return new Response('{}', { status: 404 });
+    };
+    const { app } = createApp(null, null, { magicHourKey: 'k', imageClient: null, chatProviders: [], video: { fetchImpl, apiBase: 'https://mh.test/v1' } });
+    const server = app.listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const baseUrl = `http://127.0.0.1:${server.address().port}`;
+    const response = await postJson(`${baseUrl}/api/media/video`, { prompt: 'x' });
+    assert.equal(response.status, status);
+    assert.match((await response.json()).error, pattern);
+    const credits = await (await fetch(`${baseUrl}/api/video/credits`)).json();
+    assert.equal(credits.available, false);
+    assert.equal(created, false);
+    await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test('zero-cost mode: health flag, free-model allowlists and optional video credits endpoint', async (t) => {
+  const { isFreeGeminiModel, createFreeChatProviders, createCloudflareImageClient } = await import('./providers.js');
+  for (const id of ['gemini-3.8-flash', 'gemini-3.5-flash-lite', 'gemini-2.5-flash', 'gemma-4-27b']) assert.ok(isFreeGeminiModel(id), id);
+  for (const id of ['gemini-2.5-pro', 'gemini-3.1-pro-preview', 'gemini-2.5-flash-image', 'gemini-omni-1.2-flash', 'gemini-3.8-flash-tts']) assert.ok(!isFreeGeminiModel(id), id);
+  const env = { GROQ_API_KEY: 'g', GROQ_MODEL: 'some-paid-model', CLOUDFLARE_ACCOUNT_ID: 'a', CLOUDFLARE_API_TOKEN: 't', CLOUDFLARE_CHAT_MODEL: '@cf/moonshotai/kimi-k2.6', CLOUDFLARE_IMAGE_MODEL: '@cf/leonardo/lucid-origin' };
+  const bodies = [];
+  const fetchImpl = async (url, init) => { bodies.push(JSON.parse(init.body)); return new Response('{}', { status: 500 }); };
+  for (const p of createFreeChatProviders(env, fetchImpl)) await p.stream({ messages: [] }).next().catch(() => {});
+  assert.deepEqual(bodies.map((b) => b.model), ['qwen/qwen3.8-27b', '@cf/meta/llama-4-scout-17b-16e-instruct']);
+  assert.equal(createCloudflareImageClient(env).model, '@cf/black-forest-labs/flux-1-schnell');
+  const baseUrl = await startTestServer(t);
+  assert.equal((await (await fetch(`${baseUrl}/api/health`)).json()).zeroCostMode, true);
+  const credits = await (await fetch(`${baseUrl}/api/video/credits`)).json();
+  assert.equal(credits.available, false);
+  assert.equal(credits.reason, 'not-configured');
 });

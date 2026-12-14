@@ -12,7 +12,10 @@ import { GoogleGenAI } from '@google/genai';
 import {
   createCloudflareImageClient,
   createFreeChatProviders,
+  assessMagicHourAccount,
   describeWait,
+  isFreeGeminiModel,
+  MAGIC_HOUR_BLOCK_MESSAGES,
   msUntilNextUtcMidnight,
 } from './providers.js';
 
@@ -26,7 +29,10 @@ const CHAT_DAILY_LIMIT_PER_IP = Number(process.env.CHAT_DAILY_LIMIT) || 40;
 const CHAT_DAILY_LIMIT_GLOBAL = Number(process.env.CHAT_GLOBAL_DAILY_LIMIT) || 400;
 const IMAGE_DAILY_LIMIT_PER_IP = Number(process.env.IMAGE_DAILY_LIMIT) || 5;
 const IMAGE_DAILY_LIMIT_GLOBAL = Number(process.env.IMAGE_GLOBAL_DAILY_LIMIT) || 100;
-const APP_MODEL = process.env.GEMINI_APP_MODEL || 'gemini-2.5-pro';
+// Zero-cost mode: project generation only uses a free-tier Gemini model (never Pro).
+const REQUESTED_APP_MODEL = process.env.GEMINI_APP_MODEL?.trim();
+const APP_MODEL =
+  REQUESTED_APP_MODEL && isFreeGeminiModel(REQUESTED_APP_MODEL) ? REQUESTED_APP_MODEL : 'gemini-3.8-flash';
 const MAX_MEDIA_PROMPT_LENGTH = 4000;
 const VIDEO_DAILY_LIMIT_PER_IP = Number(process.env.VIDEO_DAILY_LIMIT) || 1;
 const VIDEO_DAILY_LIMIT_GLOBAL = Number(process.env.VIDEO_GLOBAL_DAILY_LIMIT) || 2;
@@ -485,6 +491,16 @@ export function createApp(
   };
   const checkGlobalVideoLimit = (res) => checkGlobalLimit(res, 'video');
 
+  // Reads the Magic Hour account (never spends credits) and applies the zero-cost guard.
+  const magicHourStatus = async (creditsNeeded = 0) => {
+    try {
+      return assessMagicHourAccount(await videoAi.account(), creditsNeeded);
+    } catch (err) {
+      console.error('[Vox Video Account Error]', err?.status || '', err?.message || err);
+      return { ok: false, reason: 'account-unreadable' };
+    }
+  };
+
   const getAvailableChatModels = async () => {
     if (cachedChatModels && Date.now() < chatModelsExpiresAt) {
       return cachedChatModels;
@@ -498,7 +514,7 @@ export function createApp(
         const id = model.name?.replace(/^models\//, '');
         if (
           id?.startsWith('gemini-') &&
-          !/image|tts|audio|live|embedding|veo|imagen|omni|genie|-pro|robotics|transcribe|decision|banana/i.test(id) &&
+          isFreeGeminiModel(id) &&
           model.supportedActions?.includes('generateContent')
         ) {
           models.push({
@@ -566,6 +582,7 @@ export function createApp(
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
+      zeroCostMode: true,
       configured: Boolean(ai) || chatProviders.length > 0,
       mediaGeneration: Boolean(imageClient),
       providers: {
@@ -580,6 +597,18 @@ export function createApp(
       mp4Export: Boolean(ffmpegPath),
       aiVideo: { enabled: Boolean(videoAi), provider: 'Magic Hour', model: MAGIC_HOUR_MODEL, resolution: MAGIC_HOUR_RESOLUTION, maxSeconds: 5, aspectRatios: ['16:9', '9:16'], dailyLimitPerIp: VIDEO_DAILY_LIMIT_PER_IP, dailyLimitGlobal: VIDEO_DAILY_LIMIT_GLOBAL },
       projectModel: APP_MODEL,
+    });
+  });
+
+  app.get('/api/video/credits', async (_req, res) => {
+    if (!videoAi) return res.json({ available: false, reason: 'not-configured', message: 'AI video is optional and is not set up on this server.' });
+    if (!videoAi.account) return res.json({ available: true });
+    const check = await magicHourStatus(MAGIC_HOUR_CREDITS_PER_SECOND * 3);
+    return res.json({
+      available: check.ok,
+      credits: Number.isFinite(check.credits) ? check.credits : undefined,
+      reason: check.ok ? undefined : check.reason,
+      message: check.ok ? undefined : MAGIC_HOUR_BLOCK_MESSAGES[check.reason],
     });
   });
 
@@ -762,18 +791,11 @@ Implementation requirements:
       });
     }
     if (videoAi.account) {
-      try {
-        const info = await videoAi.account();
-        const credits = Number(info?.credits);
-        const needed = durationSeconds * MAGIC_HOUR_CREDITS_PER_SECOND;
-        if (Number.isFinite(credits) && credits < needed) {
-          return res.status(402).json({
-            error: `Not enough Magic Hour credits: this clip needs about ${needed} and the account has ${credits}. Vox never buys credits; claim free daily credits in your Magic Hour account.`,
-          });
-        }
-      } catch (err) {
-        console.error('[Vox Video Account Error]', err?.status || '', err?.message || err);
-        return res.status(502).json({ error: 'Could not check the Magic Hour account (is MAGIC_HOUR_API_KEY valid?).' });
+      const check = await magicHourStatus(durationSeconds * MAGIC_HOUR_CREDITS_PER_SECOND);
+      if (!check.ok) {
+        return res.status(check.reason === 'account-unreadable' ? 503 : 402).json({
+          error: `${MAGIC_HOUR_BLOCK_MESSAGES[check.reason]}${check.reason === 'no-credits' && Number.isFinite(check.credits) ? ` (${check.credits} credits left, ${durationSeconds * MAGIC_HOUR_CREDITS_PER_SECOND} needed.)` : ''}`,
+        });
       }
     }
     if (!checkGlobalVideoLimit(res)) return;

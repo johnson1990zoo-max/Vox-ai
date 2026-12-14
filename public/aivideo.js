@@ -114,6 +114,19 @@
       root.hidden = false;
       document.body.classList.add('video-studio-open');
       els.prompt.focus();
+      // Zero-cost mode: show whether free credits are available before the user tries.
+      els.create.disabled = false;
+      fetch('/api/video/credits')
+        .then((r) => r.json())
+        .then((info) => {
+          if (info.available) {
+            els.status.textContent = Number.isFinite(info.credits) ? `Free credits left: ${info.credits} (a 5 second clip uses 120).` : '';
+          } else {
+            els.status.textContent = info.message || 'Free video credits are unavailable right now.';
+            els.create.disabled = true;
+          }
+        })
+        .catch(() => {});
     },
   };
 })();
