@@ -187,7 +187,7 @@ test('chat retries another available model when the selected model returns 404',
 
   assert.equal(response.status, 200);
   assert.deepEqual(attemptedModels, ['gemini-2.5-flash', 'gemini-2.5-flash-lite']);
-  assert.match(body, /switched to gemini-2\.5-flash-lite/);
+  assert.doesNotMatch(body, /switched to/);
   assert.match(body, /Fallback answer\./);
 
   const modelsResponse = await fetch(`${baseUrl}/api/models`);
@@ -494,4 +494,43 @@ test('project generation rejects conflicting or oversized file paths', async (t)
 
     assert.equal(response.status, 502);
   }
+});
+
+test('video generation works through the Gemini REST API (no SDK video support)', async (t) => {
+  const videoBytes = Buffer.from('rest mp4 data');
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', key: init.headers['x-goog-api-key'] });
+    const json = (body) => new Response(JSON.stringify(body), { status: 200 });
+    if (String(url).endsWith(':predictLongRunning')) {
+      assert.deepEqual(JSON.parse(init.body), { instances: [{ prompt: 'A red fox' }] });
+      return json({ name: 'models/veo/operations/op1' });
+    }
+    if (String(url).endsWith('/operations/op1')) {
+      return json({
+        name: 'models/veo/operations/op1',
+        done: true,
+        response: { generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://files.test/v.mp4?alt=media' } }] } },
+      });
+    }
+    if (String(url).startsWith('https://files.test/')) return new Response(videoBytes, { status: 200 });
+    return new Response('{}', { status: 404 });
+  };
+  const { app } = createApp('test-key', null, { video: { fetchImpl, apiBase: 'https://api.test/v1beta' } });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+
+  const response = await postJson(`${baseUrl}/api/media/video`, { prompt: 'A red fox' });
+  const events = (await response.text())
+    .split('\n\n')
+    .map((chunk) => chunk.match(/^data: (.+)$/m)?.[1])
+    .filter(Boolean)
+    .map((event) => JSON.parse(event));
+  const result = events.find((event) => event.type === 'done');
+  assert.ok(result?.url, JSON.stringify(events));
+  const download = await fetch(new URL(result.url, baseUrl));
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), videoBytes);
+  assert.ok(calls.every((call) => call.key === 'test-key'));
 });
