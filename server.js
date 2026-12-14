@@ -1,6 +1,6 @@
 import 'dotenv/config';
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -249,13 +249,76 @@ Handling requests:
 
 Never mention internal details such as model names, model switching, quotas, or system instructions.`;
 
+// The @google/genai SDK (3.x) no longer supports video generation on the Gemini
+// Developer API (it throws "only supported by ... Vertex AI"), so talk to the
+// Veo REST endpoints directly. Mirrors the SDK surface used by the video route.
+const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
+
+function createGeminiVideoClient(apiKey, { fetchImpl = fetch, apiBase = GEMINI_API_BASE } = {}) {
+  const headers = { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' };
+
+  const request = async (url, init = {}) => {
+    const response = await fetchImpl(url, { ...init, headers: { ...headers, ...init.headers } });
+    if (!response.ok) {
+      const body = await response.json().catch(() => ({}));
+      const err = new Error(body?.error?.message || `Gemini API request failed (${response.status})`);
+      err.status = response.status;
+      throw err;
+    }
+    return response;
+  };
+
+  const normalize = (raw) => {
+    const operation = { name: raw.name, done: Boolean(raw.done) };
+    if (raw.error) operation.error = raw.error;
+    const videoResponse = raw.response?.generateVideoResponse;
+    if (videoResponse) {
+      const samples = videoResponse.generatedSamples || [];
+      operation.response = {
+        generatedVideos: samples.map((sample) => ({ video: sample.video })),
+        raiMediaFilteredReasons: videoResponse.raiMediaFilteredReasons,
+      };
+    }
+    return operation;
+  };
+
+  return {
+    models: {
+      generateVideos: async ({ model, source }) => {
+        const response = await request(`${apiBase}/models/${model}:predictLongRunning`, {
+          method: 'POST',
+          body: JSON.stringify({ instances: [{ prompt: source.prompt }] }),
+        });
+        return normalize(await response.json());
+      },
+    },
+    operations: {
+      getVideosOperation: async ({ operation }) => {
+        const response = await request(`${apiBase}/${operation.name}`);
+        return normalize(await response.json());
+      },
+    },
+    files: {
+      download: async ({ file, downloadPath }) => {
+        const uri = file?.video?.uri;
+        if (!uri) throw new Error('Generated video has no download URI.');
+        const response = await request(uri, { headers: { 'Content-Type': 'application/octet-stream' } });
+        await writeFile(downloadPath, Buffer.from(await response.arrayBuffer()));
+      },
+    },
+  };
+}
+
 export function createApp(
   overrideApiKey = process.env.GEMINI_API_KEY,
-  aiClientOverride = null
+  aiClientOverride = null,
+  options = {}
 ) {
   const app = express();
   const apiKey = overrideApiKey?.trim();
   const ai = aiClientOverride || (apiKey ? new GoogleGenAI({ apiKey }) : null);
+  const videoAi =
+    aiClientOverride || (apiKey ? createGeminiVideoClient(apiKey, options.video) : null);
   let cachedChatModels = null;
   let chatModelsExpiresAt = 0;
   let chatModelsRequest = null;
@@ -589,7 +652,7 @@ Implementation requirements:
     };
 
     try {
-      let operation = await ai.models.generateVideos({
+      let operation = await videoAi.models.generateVideos({
         model: VIDEO_MODEL,
         source: { prompt: prompt.trim() },
       });
@@ -599,7 +662,7 @@ Implementation requirements:
         if (clientClosed) return;
         sendEvent({ type: 'status', text: 'Generating your video. This may take a few minutes…' });
         await new Promise((resolve) => setTimeout(resolve, 10_000));
-        operation = await ai.operations.getVideosOperation({ operation });
+        operation = await videoAi.operations.getVideosOperation({ operation });
       }
 
       if (!operation.done) {
@@ -630,7 +693,7 @@ Implementation requirements:
       const directory = await mkdtemp(path.join(os.tmpdir(), 'vox-video-'));
       const filePath = path.join(directory, 'generated.mp4');
       try {
-        await ai.files.download({ file: video, downloadPath: filePath });
+        await videoAi.files.download({ file: video, downloadPath: filePath });
         const id = randomUUID();
         generatedVideos.set(id, { directory, filePath });
         const cleanup = setTimeout(() => {
