@@ -484,7 +484,7 @@
       const download = document.createElement('a');
       download.className = 'media-download-link';
       download.href = msg.mediaUrl;
-      download.download = 'vox-video.mp4';
+      download.download = `vox-video.${msg.videoExt || 'mp4'}`;
       download.textContent = 'Download video';
 
       bodyWrap.append(video, download);
@@ -580,7 +580,7 @@
       isStreaming || !hasPrompt || pendingScreenshots.length > 0;
     if (buildProjectBtn) buildProjectBtn.disabled = mediaDisabled;
     if (generateImageBtn) generateImageBtn.disabled = mediaDisabled;
-    if (generateVideoBtn) generateVideoBtn.disabled = mediaDisabled;
+    if (generateVideoBtn) generateVideoBtn.disabled = isStreaming;
   }
 
   function autoResizeInput() {
@@ -788,6 +788,38 @@
     }
     isStreaming = false;
     updateComposerState();
+  }
+
+  function openVideoStudio(text) {
+    if (!window.VoxVideoMaker) return;
+    const conversationId = getActiveConversation().id;
+    window.VoxVideoMaker.open({
+      text,
+      onDone: (result) => {
+        const conv =
+          conversations.find((item) => item.id === conversationId) || getActiveConversation();
+        const prompt = (result.text || '').trim() || 'Animated video from my images';
+        conv.messages.push({ role: 'user', text: `Create an animated video: ${prompt.slice(0, 500)}` });
+        conv.messages.push({
+          role: 'model',
+          text: `Here is your animated video (${result.ext.toUpperCase()}), rendered in your browser.`,
+          mediaType: 'video',
+          mediaUrl: result.url,
+          videoExt: result.ext,
+        });
+        if (conv.messages.length === 2) conv.title = deriveTitle(prompt);
+        conv.updatedAt = Date.now();
+        conversations = [conv, ...conversations.filter((item) => item.id !== conv.id)];
+        saveConversations();
+        if (promptInput.value.trim() === text?.trim()) {
+          promptInput.value = '';
+          autoResizeInput();
+        }
+        renderSidebar();
+        renderMessages();
+        updateComposerState();
+      },
+    });
   }
 
   async function generateMedia(type, options = {}) {
@@ -1183,6 +1215,7 @@
         const [, kind, actionPrompt] = actionMatch;
         const options = { prompt: actionPrompt.trim(), fromChat: true };
         if (kind === 'project') generateProject(options);
+        else if (kind === 'video') openVideoStudio(options.prompt);
         else generateMedia(kind, options);
       }
     }
@@ -1268,7 +1301,7 @@
   exportChatBtn?.addEventListener('click', exportActiveConversation);
   buildProjectBtn?.addEventListener('click', generateProject);
   generateImageBtn?.addEventListener('click', () => generateMedia('image'));
-  generateVideoBtn?.addEventListener('click', () => generateMedia('video'));
+  generateVideoBtn?.addEventListener('click', () => openVideoStudio(promptInput.value));
 
   searchChatsInput?.addEventListener('input', (e) => {
     searchQuery = e.target.value;
