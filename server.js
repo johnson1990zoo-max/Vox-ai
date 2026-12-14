@@ -4,6 +4,7 @@ import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { spawn } from 'node:child_process';
 import { deflateRawSync } from 'node:zlib';
 import express from 'express';
 import helmet from 'helmet';
@@ -41,6 +42,46 @@ const MODEL_LIST_CACHE_MS = 5 * 60 * 1000;
 const VIDEO_GENERATION_TIMEOUT_MS = 5 * 60 * 1000;
 const TEMP_VIDEO_TTL_MS = 10 * 60 * 1000;
 const generatedVideos = new Map();
+const MAX_CONVERT_BYTES = 80 * 1024 * 1024;
+let ffmpegPath = null;
+try {
+  // ffmpeg-static is a free optional dependency used to turn browser WebM
+  // recordings into real MP4 files. Without it Vox keeps the original format.
+  ffmpegPath = (await import('ffmpeg-static')).default || null;
+} catch {
+  ffmpegPath = null;
+}
+
+async function convertToMp4(input) {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'vox-mp4-'));
+  const src = path.join(dir, 'in.webm');
+  const dest = path.join(dir, 'out.mp4');
+  try {
+    await writeFile(src, input);
+    await new Promise((resolve, reject) => {
+      const child = spawn(
+        ffmpegPath,
+        ['-hide_banner', '-loglevel', 'error', '-y', '-i', src, '-c:v', 'libx264', '-preset', 'veryfast',
+          '-crf', '22', '-pix_fmt', 'yuv420p', '-r', '30', '-vf', 'pad=ceil(iw/2)*2:ceil(ih/2)*2',
+          '-movflags', '+faststart', '-an', dest],
+        { stdio: ['ignore', 'ignore', 'pipe'] }
+      );
+      let err = '';
+      const timer = setTimeout(() => child.kill('SIGKILL'), 120_000);
+      child.stderr.on('data', (d) => { err += d; });
+      child.on('error', (e) => { clearTimeout(timer); reject(e); });
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        if (code === 0) resolve();
+        else reject(new Error(err.slice(0, 300) || `ffmpeg exited with ${code}`));
+      });
+    });
+    return await readFile(dest);
+  } finally {
+    rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
 const CRC32_TABLE = Uint32Array.from({ length: 256 }, (_, value) => {
   let crc = value;
   for (let bit = 0; bit < 8; bit += 1) {
@@ -353,6 +394,7 @@ export function createApp(
     video: { limit: 5, windowMs: 24 * 60 * 60 * 1000 },
     project: { limit: 3, windowMs: 60 * 60 * 1000 },
     plan: { limit: 30, windowMs: 60 * 60 * 1000 },
+    convert: { limit: 20, windowMs: 60 * 60 * 1000 },
   };
 
   const checkGenerationLimit = (req, res, type) => {
@@ -366,7 +408,7 @@ export function createApp(
     if (requests.length >= limit) {
       const retryAfter = Math.ceil((windowMs - (now - requests[0])) / 1000);
       const name =
-        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : 'Image';
+        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : type === 'convert' ? 'MP4 conversion' : 'Image';
       const period = windowMs >= 24 * 60 * 60 * 1000 ? '24 hours' : 'hour';
       const waitTime =
         retryAfter >= 60 * 60
@@ -480,6 +522,7 @@ export function createApp(
       mediaGeneration: Boolean(ai),
       projectGeneration: Boolean(ai),
       mediaModels: { image: IMAGE_MODEL, video: VIDEO_MODEL },
+      mp4Export: Boolean(ffmpegPath),
       projectModel: APP_MODEL,
     });
   });
@@ -793,6 +836,30 @@ User description:
     }
   });
 
+  // Free MP4 export: converts the browser's WebM recording with ffmpeg.
+  app.post(
+    '/api/video/convert',
+    express.raw({ type: ['video/webm', 'video/mp4', 'application/octet-stream'], limit: MAX_CONVERT_BYTES }),
+    async (req, res) => {
+      if (!ffmpegPath) {
+        return res.status(501).json({ error: 'MP4 conversion is not available on this server.' });
+      }
+      if (!Buffer.isBuffer(req.body) || req.body.length < 1024) {
+        return res.status(400).json({ error: 'A video file is required.' });
+      }
+      if (!checkGenerationLimit(req, res, 'convert')) return;
+      try {
+        const mp4 = await convertToMp4(req.body);
+        res.setHeader('Content-Type', 'video/mp4');
+        res.setHeader('Cache-Control', 'no-store');
+        return res.send(mp4);
+      } catch (err) {
+        console.error('[Vox MP4 Convert Error]', err?.message || err);
+        return res.status(502).json({ error: 'MP4 conversion failed.' });
+      }
+    }
+  );
+
   app.get('/api/media/video/:id', async (req, res) => {
     const entry = generatedVideos.get(req.params.id);
     if (!entry) {
@@ -956,7 +1023,7 @@ User description:
         contents: sanitizedHistory,
         config: {
           systemInstruction,
-          maxOutputTokens: 2048,
+          maxOutputTokens: 4096,
           temperature:
             mode === 'coding' ? 0.35 : mode === 'brainstorm' ? 0.9 : 0.7,
         },

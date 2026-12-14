@@ -281,3 +281,21 @@ body.video-studio-open { overflow: hidden; }
 .vs-modes label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .vs-board { margin: 8px 0 0; padding-left: 18px; font-size: 0.76rem; color: var(--text-muted); max-height: 110px; overflow: auto; }
 [data-simple][hidden], [data-cine][hidden] { display: none !important; }
+
+/* Image generation progress + save actions */
+.generated-figure { margin: 10px 0 0; max-width: min(720px, 100%); }
+.generated-figure .generated-image { margin-top: 0; cursor: zoom-in; }
+.image-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.image-actions .media-download-link { margin: 0; padding: 7px 14px; border: 1px solid var(--border-subtle); border-radius: 10px; background: rgba(255,255,255,0.04); text-decoration: none; }
+.image-actions .image-save-btn { background: var(--gradient-vox); color: #fff; border-color: transparent; font-weight: 600; }
+.image-actions .media-download-link:hover { border-color: var(--border-glow); }
+.image-progress { margin-top: 10px; width: min(420px, 100%); padding: 14px; border: 1px solid var(--border-subtle); border-radius: 14px; background: rgba(20,24,44,0.6); }
+.image-progress-track { height: 6px; border-radius: 999px; background: rgba(255,255,255,0.08); overflow: hidden; }
+.image-progress-bar { width: 40%; height: 100%; border-radius: 999px; background: var(--gradient-vox); animation: imgProgress 1.4s ease-in-out infinite; }
+.image-progress-text { margin: 10px 0 0; color: var(--text-secondary); font-size: 0.82rem; }
+@keyframes imgProgress { 0% { transform: translateX(-100%); } 100% { transform: translateX(260%); } }
+@media (prefers-reduced-motion: reduce) { .image-progress-bar { animation: none; width: 100%; } }
+@media (max-width: 640px) {
+  .image-actions .media-download-link { flex: 1; text-align: center; }
+  .generated-image, .generated-video { max-height: 55vh; }
+}

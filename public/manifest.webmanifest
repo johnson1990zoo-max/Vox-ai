@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Vox AI Assistant",
-  "short_name": "Vox",
+  "name": "Vox AI",
+  "short_name": "Vox AI",
   "description": "An AI assistant for learning, writing, coding, and brainstorming.",
   "start_url": "/",
   "scope": "/",
