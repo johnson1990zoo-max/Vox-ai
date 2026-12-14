@@ -352,9 +352,8 @@
                 id="generateVideoBtn"
                 type="button"
                 class="media-gen-btn"
-                title="Generate a video from your prompt"
-                aria-label="Generate video"
-                disabled
+                title="Make an animated video from text and images (free, in-browser)"
+                aria-label="Create video"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <rect x="3" y="5" width="13" height="14" rx="3" />
@@ -387,10 +386,97 @@
       </main>
     </div>
 
+    <div id="videoStudio" class="vs-overlay" hidden role="dialog" aria-modal="true" aria-label="Video studio">
+      <div class="vs-panel">
+        <div class="vs-head">
+          <h2>Video studio</h2>
+          <button id="vsClose" type="button" class="vs-x" aria-label="Close">&times;</button>
+        </div>
+        <p class="vs-note">Free animated videos made in your browser from text and images. This is a motion-graphics renderer, not AI-generated footage.</p>
+        <div class="vs-body">
+          <div class="vs-controls">
+            <label>Text <small>(one line per scene, up to 8)</small>
+              <textarea id="vsText" rows="5" placeholder="Welcome to Vox&#10;Create animated videos&#10;Right in your browser"></textarea>
+            </label>
+            <div class="vs-grid">
+              <label>Template
+                <select id="vsTemplate">
+                  <option value="cinematic">Cinematic title</option>
+                  <option value="bold">Bold words</option>
+                  <option value="quote">Quote</option>
+                  <option value="lower">Lower third (best with images)</option>
+                </select>
+              </label>
+              <label>Colors
+                <select id="vsPalette">
+                  <option value="aurora">Aurora</option>
+                  <option value="sunset">Sunset</option>
+                  <option value="ocean">Ocean</option>
+                  <option value="forest">Forest</option>
+                  <option value="midnight">Midnight</option>
+                  <option value="mono">Mono</option>
+                </select>
+              </label>
+              <label>Background
+                <select id="vsBackground">
+                  <option value="glow">Glow</option>
+                  <option value="stars">Starfield</option>
+                  <option value="waves">Waves</option>
+                  <option value="grid">Grid</option>
+                </select>
+              </label>
+              <label>Text motion
+                <select id="vsMotion">
+                  <option value="fade">Fade</option>
+                  <option value="slide">Slide up</option>
+                  <option value="zoom">Zoom</option>
+                  <option value="pop">Pop</option>
+                  <option value="typewriter">Typewriter</option>
+                </select>
+              </label>
+              <label>Shape
+                <select id="vsAspect">
+                  <option value="16:9">Landscape 16:9</option>
+                  <option value="9:16">Portrait 9:16</option>
+                  <option value="1:1">Square 1:1</option>
+                </select>
+              </label>
+              <label>Length <span id="vsDurationLabel">8s</span>
+                <input id="vsDuration" type="range" min="3" max="30" step="1" value="8" />
+              </label>
+            </div>
+            <div class="vs-checks">
+              <label><input id="vsSparkles" type="checkbox" checked /> Sparkles</label>
+              <label><input id="vsGlow" type="checkbox" checked /> Glow</label>
+              <label><input id="vsVignette" type="checkbox" checked /> Vignette</label>
+              <label><input id="vsGrain" type="checkbox" /> Film grain</label>
+            </div>
+            <div class="vs-images">
+              <label class="vs-upload">Add images (Ken Burns slideshow)
+                <input id="vsFiles" type="file" accept="image/*" multiple />
+              </label>
+              <span id="vsFileInfo">No images added</span>
+              <button id="vsClear" type="button" class="vs-link">Clear</button>
+            </div>
+          </div>
+          <div class="vs-preview">
+            <canvas id="vsCanvas" width="1280" height="720"></canvas>
+            <progress id="vsProgress" max="1" value="0" hidden></progress>
+            <p id="vsStatus" class="vs-status" role="status"></p>
+            <div class="vs-actions">
+              <button id="vsCancel" type="button" class="vs-secondary">Cancel</button>
+              <button id="vsCreate" type="button" class="vs-primary">Create video</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <script src="https://cdn.jsdelivr.net/npm/marked@14.1.4/marked.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.0/dist/purify.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.10.0/highlight.min.js"></script>
+    <script src="/videomaker.js"></script>
     <script src="/app.js"></script>
   </body>
 </html>
