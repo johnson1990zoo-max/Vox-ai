@@ -9,13 +9,23 @@ import { deflateRawSync } from 'node:zlib';
 import express from 'express';
 import helmet from 'helmet';
 import { GoogleGenAI } from '@google/genai';
+import {
+  createCloudflareImageClient,
+  createFreeChatProviders,
+  describeWait,
+  msUntilNextUtcMidnight,
+} from './providers.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
-const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
+const IMAGE_MODEL = process.env.CLOUDFLARE_IMAGE_MODEL || '@cf/black-forest-labs/flux-1-schnell';
+const CHAT_DAILY_LIMIT_PER_IP = Number(process.env.CHAT_DAILY_LIMIT) || 40;
+const CHAT_DAILY_LIMIT_GLOBAL = Number(process.env.CHAT_GLOBAL_DAILY_LIMIT) || 400;
+const IMAGE_DAILY_LIMIT_PER_IP = Number(process.env.IMAGE_DAILY_LIMIT) || 5;
+const IMAGE_DAILY_LIMIT_GLOBAL = Number(process.env.IMAGE_GLOBAL_DAILY_LIMIT) || 100;
 const APP_MODEL = process.env.GEMINI_APP_MODEL || 'gemini-2.5-pro';
 const MAX_MEDIA_PROMPT_LENGTH = 4000;
 const VIDEO_DAILY_LIMIT_PER_IP = Number(process.env.VIDEO_DAILY_LIMIT) || 1;
@@ -391,12 +401,18 @@ export function createApp(
   const magicHourKey = (options.magicHourKey ?? process.env.MAGIC_HOUR_API_KEY)?.trim();
   const videoAi =
     options.videoClient || (magicHourKey ? createMagicHourClient(magicHourKey, options.video) : null);
+  const chatProviders = options.chatProviders || createFreeChatProviders(process.env, options.providerFetch);
+  const imageClient =
+    options.imageClient === undefined
+      ? createCloudflareImageClient(process.env, options.providerFetch)
+      : options.imageClient;
   let cachedChatModels = null;
   let chatModelsExpiresAt = 0;
   let chatModelsRequest = null;
   const generationRequests = new Map();
   const generationRateLimits = {
-    image: { limit: 5, windowMs: 60 * 60 * 1000 },
+    image: { limit: IMAGE_DAILY_LIMIT_PER_IP, windowMs: 24 * 60 * 60 * 1000 },
+    chat: { limit: CHAT_DAILY_LIMIT_PER_IP, windowMs: 24 * 60 * 60 * 1000 },
     video: { limit: VIDEO_DAILY_LIMIT_PER_IP, windowMs: 24 * 60 * 60 * 1000 },
     project: { limit: 3, windowMs: 60 * 60 * 1000 },
     plan: { limit: 30, windowMs: 60 * 60 * 1000 },
@@ -414,7 +430,7 @@ export function createApp(
     if (requests.length >= limit) {
       const retryAfter = Math.ceil((windowMs - (now - requests[0])) / 1000);
       const name =
-        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : type === 'convert' ? 'MP4 conversion' : 'Image';
+        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : type === 'convert' ? 'MP4 conversion' : type === 'chat' ? 'Chat' : 'Image';
       const period = windowMs >= 24 * 60 * 60 * 1000 ? '24 hours' : 'hour';
       const waitTime =
         retryAfter >= 60 * 60
@@ -444,20 +460,30 @@ export function createApp(
     return true;
   };
 
-  const globalVideoRequests = [];
-  const checkGlobalVideoLimit = (res) => {
+  const globalRequests = { video: [], image: [], chat: [] };
+  const globalLimits = {
+    video: [VIDEO_DAILY_LIMIT_GLOBAL, 'AI video generation'],
+    image: [IMAGE_DAILY_LIMIT_GLOBAL, 'Image generation'],
+    chat: [CHAT_DAILY_LIMIT_GLOBAL, 'Chat'],
+  };
+  const globalVideoRequests = globalRequests.video;
+  // Site-wide daily cap that protects the free provider quota. Resets at 00:00 UTC.
+  const checkGlobalLimit = (res, type) => {
+    const list = globalRequests[type];
+    const [limit, label] = globalLimits[type];
     const now = Date.now();
-    while (globalVideoRequests.length && now - globalVideoRequests[0] >= 24 * 60 * 60 * 1000) {
-      globalVideoRequests.shift();
-    }
-    if (globalVideoRequests.length >= VIDEO_DAILY_LIMIT_GLOBAL) {
+    while (list.length && now - list[0] >= 24 * 60 * 60 * 1000) list.shift();
+    if (list.length >= limit) {
       res.status(429).json({
-        error: 'AI video generation has reached its daily capacity for this site. Please try again tomorrow.',
+        error: `${label} has used up Vox's free daily allowance for everyone. Try again in about ${describeWait(
+          msUntilNextUtcMidnight()
+        )} (00:00 UTC) when it resets.`,
       });
       return false;
     }
     return true;
   };
+  const checkGlobalVideoLimit = (res) => checkGlobalLimit(res, 'video');
 
   const getAvailableChatModels = async () => {
     if (cachedChatModels && Date.now() < chatModelsExpiresAt) {
@@ -472,7 +498,7 @@ export function createApp(
         const id = model.name?.replace(/^models\//, '');
         if (
           id?.startsWith('gemini-') &&
-          !/image|tts|audio|live|embedding|veo|imagen|omni|genie/i.test(id) &&
+          !/image|tts|audio|live|embedding|veo|imagen|omni|genie|-pro|robotics|transcribe|decision|banana/i.test(id) &&
           model.supportedActions?.includes('generateContent')
         ) {
           models.push({
@@ -540,8 +566,15 @@ export function createApp(
   app.get('/api/health', (_req, res) => {
     res.json({
       ok: true,
-      configured: Boolean(ai),
-      mediaGeneration: Boolean(ai),
+      configured: Boolean(ai) || chatProviders.length > 0,
+      mediaGeneration: Boolean(imageClient),
+      providers: {
+        chat: [ai ? 'Google Gemini (free tier)' : null, ...chatProviders.map((p) => p.name)].filter(Boolean),
+        imageUnderstanding: Boolean(ai) || chatProviders.some((p) => p.vision),
+        imageGeneration: imageClient ? imageClient.name : null,
+        video: videoAi ? 'Magic Hour (free plan)' : null,
+      },
+      limits: { chatPerIpPerDay: CHAT_DAILY_LIMIT_PER_IP, imagePerIpPerDay: IMAGE_DAILY_LIMIT_PER_IP, videoPerIpPerDay: VIDEO_DAILY_LIMIT_PER_IP, resetsAt: '00:00 UTC' },
       projectGeneration: Boolean(ai),
       mediaModels: { image: IMAGE_MODEL, video: MAGIC_HOUR_MODEL },
       mp4Export: Boolean(ffmpegPath),
@@ -551,6 +584,9 @@ export function createApp(
   });
 
   app.get('/api/models', async (_req, res) => {
+    if (!ai && chatProviders.length) {
+      return res.json({ models: [{ id: 'auto', displayName: 'Vox free AI' }], defaultModel: 'auto' });
+    }
     if (!ai) {
       return res.status(503).json({
         error: 'Gemini models are unavailable until GEMINI_API_KEY is configured on the server.',
@@ -667,45 +703,34 @@ Implementation requirements:
         error: `Image prompts must be ${MAX_MEDIA_PROMPT_LENGTH} characters or fewer.`,
       });
     }
-    if (!ai) {
+    if (!imageClient) {
       return res.status(503).json({
-        error: 'Image generation is unavailable until GEMINI_API_KEY is configured on the server.',
+        error:
+          'Image generation is unavailable: no free image provider is configured. Add CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN (Workers AI free plan) on the server.',
       });
     }
+    if (!checkGlobalLimit(res, 'image')) return;
     if (!checkGenerationLimit(req, res, 'image')) return;
+    globalRequests.image.push(Date.now());
 
     try {
-      const response = await ai.models.generateContent({
-        model: IMAGE_MODEL,
-        contents: [{ parts: [{ text: prompt.trim() }] }],
-        config: { responseModalities: ['TEXT', 'IMAGE'] },
-      });
-      const parts = response.candidates?.[0]?.content?.parts ?? [];
-      const image = parts.find((part) => part.inlineData?.data)?.inlineData;
-
-      if (!image) {
-        return res.status(502).json({
-          error: 'Gemini did not return an image. Try a different prompt.',
-        });
-      }
-
-      return res.json({
-        mimeType: image.mimeType || 'image/png',
-        data: image.data,
-        text: parts.map((part) => part.text).filter(Boolean).join('\n'),
-      });
+      const image = await imageClient.generate(prompt.trim());
+      return res.json({ mimeType: image.mimeType, data: image.data, text: '' });
     } catch (err) {
-      console.error('[Vox Image Generation Error]', err?.message || err);
+      console.error('[Vox Image Generation Error]', err?.status || '', err?.message || err);
       const status = Number(err?.status || err?.code);
+      const reset = describeWait(msUntilNextUtcMidnight());
       const message =
         status === 401 || status === 403
-          ? 'Gemini authentication failed. Check the server API key and its image-generation access.'
-          : status === 404
-            ? `Image model "${IMAGE_MODEL}" is unavailable. Set GEMINI_IMAGE_MODEL to a supported image model.`
-            : status === 429
-              ? 'Gemini image-generation quota or rate limit reached. Try again later.'
-              : 'Image generation failed. Please try again.';
-      return res.status(status === 429 ? 429 : status === 401 || status === 403 ? status : 502)
+          ? 'The free image provider rejected the server key. Check CLOUDFLARE_API_TOKEN (needs Workers AI permission).'
+          : status === 429 || status === 402
+            ? `The free image allowance is used up for now. It resets at 00:00 UTC, in about ${reset}. Try again then.`
+            : /neurons|quota|limit/i.test(String(err?.message))
+              ? `The free image allowance is used up for now. It resets at 00:00 UTC, in about ${reset}. Try again then.`
+              : status === 400 || status === 422
+                ? 'The image provider could not use this prompt. Try rephrasing it.'
+                : 'Image generation failed. Please try again.';
+      return res.status(status === 429 || status === 402 ? 429 : status === 401 || status === 403 ? 502 : 502)
         .json({ error: message });
     }
   });
@@ -960,10 +985,10 @@ User description:
   });
 
   app.post('/api/chat', async (req, res) => {
-    if (!ai) {
+    if (!ai && chatProviders.length === 0) {
       return res.status(503).json({
         error:
-          'Gemini API key is not configured on the server. Add GEMINI_API_KEY to your .env file and restart the server.',
+          'No free AI provider is configured on the server. Add GEMINI_API_KEY (Google AI Studio free tier), GROQ_API_KEY, or CLOUDFLARE_ACCOUNT_ID and CLOUDFLARE_API_TOKEN.',
       });
     }
 
@@ -1054,22 +1079,14 @@ User description:
       });
     }
 
-    let availableModels;
-    try {
-      availableModels = await getAvailableChatModels();
-    } catch (err) {
-      console.error('[Vox Model Discovery Error]', err?.message || err);
-      return res.status(502).json({
-        error: 'Vox could not find a chat model available to this API key.',
-      });
-    }
-    const defaultModel = getDefaultChatModel(availableModels);
-    const selectedModel = availableModels.some((availableModel) => availableModel.id === model)
-      ? model
-      : defaultModel;
+    if (!checkGlobalLimit(res, 'chat')) return;
+    if (!checkGenerationLimit(req, res, 'chat')) return;
+    globalRequests.chat.push(Date.now());
 
     const modeExtra = MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.general;
     const systemInstruction = `${BASE_SYSTEM_INSTRUCTION}\n\nActive focus mode:\n${modeExtra}`;
+    const temperature = mode === 'coding' ? 0.35 : mode === 'brainstorm' ? 0.9 : 0.7;
+    const hasImages = sanitizedHistory.some((m) => m.parts.some((p) => p.inlineData));
 
     res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     res.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -1090,79 +1107,123 @@ User description:
       }
     };
 
-    try {
+    // Gemini free tier first (when configured); on quota or availability errors fall
+    // through to the other free providers. Nothing here ever selects a paid service.
+    const failures = [];
+    const geminiAttempt = async () => {
+      const availableModels = await getAvailableChatModels();
+      const defaultModel = getDefaultChatModel(availableModels);
+      const selectedModel = availableModels.some((m) => m.id === model) ? model : defaultModel;
       const requestConfig = {
         contents: sanitizedHistory,
-        config: {
-          systemInstruction,
-          maxOutputTokens: 4096,
-          temperature:
-            mode === 'coding' ? 0.35 : mode === 'brainstorm' ? 0.9 : 0.7,
-        },
+        config: { systemInstruction, maxOutputTokens: 4096, temperature },
       };
       const failedModels = new Set();
-      const alternativeModels = availableModels.filter(
-        (availableModel) => availableModel.id !== selectedModel
-      );
-      const preferredFallbackModel = getDefaultChatModel(alternativeModels);
-      const fallbackModels = alternativeModels.sort(
-        (a, b) =>
-          Number(b.id === preferredFallbackModel) -
-          Number(a.id === preferredFallbackModel)
-      );
-      let activeModel = selectedModel;
+      const alternatives = availableModels.filter((m) => m.id !== selectedModel);
+      const preferred = alternatives.length ? getDefaultChatModel(alternatives) : null;
+      alternatives.sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred));
       let responseStream;
-      let lastModelError;
-
-      for (const candidate of [selectedModel, ...fallbackModels.map(({ id }) => id)]) {
-        activeModel = candidate;
+      let lastError;
+      for (const candidate of [selectedModel, ...alternatives.map(({ id }) => id)]) {
         try {
-          responseStream = await ai.models.generateContentStream({
-            ...requestConfig,
-            model: activeModel,
-          });
+          responseStream = await ai.models.generateContentStream({ ...requestConfig, model: candidate });
           break;
         } catch (err) {
           if (![404, 429].includes(Number(err?.status || err?.code))) throw err;
-          failedModels.add(activeModel);
-          lastModelError = err;
+          failedModels.add(candidate);
+          lastError = err;
         }
       }
-
-      if (!responseStream) throw lastModelError;
+      if (!responseStream) throw lastError;
       if (failedModels.size > 0) {
-        cachedChatModels = availableModels.filter(
-          (availableModel) => !failedModels.has(availableModel.id)
-        );
+        cachedChatModels = availableModels.filter((m) => !failedModels.has(m.id));
         chatModelsExpiresAt = Date.now() + MODEL_LIST_CACHE_MS;
       }
-      for await (const chunk of responseStream) {
-        if (clientClosed) break;
-        const delta = chunk.text;
-        if (delta) {
-          sendEvent({ type: 'delta', text: delta });
+      return responseStream;
+    };
+
+    const toOpenAiMessages = () => [
+      { role: 'system', content: systemInstruction },
+      ...sanitizedHistory.map((m) => {
+        const images = m.parts.filter((p) => p.inlineData);
+        const text = m.parts.find((p) => typeof p.text === 'string')?.text || '';
+        return {
+          role: m.role === 'model' ? 'assistant' : 'user',
+          content: images.length
+            ? [
+                { type: 'text', text },
+                ...images.map((p) => ({
+                  type: 'image_url',
+                  image_url: { url: `data:${p.inlineData.mimeType};base64,${p.inlineData.data}` },
+                })),
+              ]
+            : text,
+        };
+      }),
+    ];
+
+    try {
+      let streamed = false;
+      if (ai) {
+        try {
+          const responseStream = await geminiAttempt();
+          for await (const chunk of responseStream) {
+            if (clientClosed) break;
+            if (chunk.text) {
+              streamed = true;
+              sendEvent({ type: 'delta', text: chunk.text });
+            }
+          }
+          if (!clientClosed && !streamed) throw Object.assign(new Error('Empty response'), { status: 502 });
+          sendEvent({ type: 'done' });
+          return;
+        } catch (err) {
+          if (streamed) throw err;
+          console.error('[Vox Gemini Error]', err?.status || err?.code || '', String(err?.message || err).slice(0, 300));
+          failures.push({ provider: 'Gemini', status: Number(err?.status || err?.code) || 0 });
         }
       }
 
-      sendEvent({ type: 'done' });
-    } catch (err) {
-      console.error('[Vox API Error]', err?.message || err);
-
-      const status = err?.status || err?.code;
-      let friendlyMessage =
-        'Something went wrong while generating a response. Please try again.';
-
-      if (status === 401 || status === 403) {
-        friendlyMessage =
-          'Authentication failed. Please check that GEMINI_API_KEY in .env is valid.';
-      } else if (status === 429) {
-        friendlyMessage =
-          'Rate limit reached. Please wait a moment before sending another message.';
-      } else if (status === 404) {
-        friendlyMessage = `No available chat model could be used. The API key may not have access to any listed models.`;
+      for (const provider of chatProviders) {
+        if (hasImages && !provider.vision) continue;
+        try {
+          for await (const text of provider.stream({
+            messages: toOpenAiMessages(),
+            temperature,
+            maxTokens: 4096,
+          })) {
+            if (clientClosed) break;
+            streamed = true;
+            sendEvent({ type: 'delta', text });
+          }
+          if (!clientClosed && !streamed) throw Object.assign(new Error('Empty response'), { status: 502 });
+          sendEvent({ type: 'done' });
+          return;
+        } catch (err) {
+          if (streamed) throw err;
+          console.error(`[Vox ${provider.name} Error]`, err?.status || '', String(err?.message || err).slice(0, 300));
+          failures.push({ provider: provider.name, status: Number(err?.status) || 0 });
+        }
       }
 
-      sendEvent({ type: 'error', error: friendlyMessage });
+      const quota = failures.some((f) => [402, 429].includes(f.status));
+      const authOnly = failures.length > 0 && failures.every((f) => [401, 403].includes(f.status));
+      sendEvent({
+        type: 'error',
+        error: quota
+          ? `Vox's free AI allowance is used up for now. Free quotas reset at 00:00 UTC (in about ${describeWait(
+              msUntilNextUtcMidnight()
+            )}); you can try again then, or in a minute if you only hit a short rate limit.`
+          : authOnly
+            ? 'Authentication failed for every free AI provider. Check the API keys on the server.'
+            : 'The free AI providers are not responding right now. Please try again in a moment.',
+      });
+    } catch (err) {
+      console.error('[Vox API Error]', err?.message || err);
+      sendEvent({
+        type: 'error',
+        error: 'The response was interrupted. Please try again.',
+      });
     } finally {
       if (!res.writableEnded) {
         res.end();
@@ -1174,7 +1235,7 @@ User description:
     res.sendFile(path.join(__dirname, 'public', 'index.html'));
   });
 
-  return { app, configured: Boolean(ai) };
+  return { app, configured: Boolean(ai) || chatProviders.length > 0 };
 }
 
 const isMain =

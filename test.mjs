@@ -5,9 +5,12 @@ import { inflateRawSync } from 'node:zlib';
 import test from 'node:test';
 import { createApp } from './server.js';
 
-async function startTestServer(t, aiClient = null) {
+async function startTestServer(t, aiClient = null, extra = {}) {
   const { app } = createApp(null, aiClient, {
     magicHourKey: '',
+    imageClient: null,
+    chatProviders: [],
+    ...extra,
     videoClient: aiClient?.models?.generateVideos ? aiClient : null,
   });
   const server = app.listen(0, '127.0.0.1');
@@ -279,38 +282,103 @@ test('chat forwards recent screenshots to Gemini and rejects invalid image data'
   assert.equal(invalidImage.status, 400);
 });
 
-test('image generation returns media and enforces the per-IP limit', async (t) => {
+test('image generation uses the free image provider and enforces the daily per-IP limit', async (t) => {
   let generationCount = 0;
-  const ai = {
-    models: {
-      generateContent: async (request) => {
-        generationCount += 1;
-        assert.deepEqual(request.config.responseModalities, ['TEXT', 'IMAGE']);
-        return {
-          candidates: [{
-            content: {
-              parts: [{ inlineData: { data: 'aGVsbG8=', mimeType: 'image/png' } }],
-            },
-          }],
-        };
-      },
+  const imageClient = {
+    name: 'Test provider',
+    generate: async (prompt) => {
+      generationCount += 1;
+      assert.equal(prompt, 'A blue bird on a branch');
+      return { mimeType: 'image/jpeg', data: 'aGVsbG8=' };
     },
   };
-  const baseUrl = await startTestServer(t, ai);
+  const baseUrl = await startTestServer(t, null, { imageClient });
 
   for (let i = 0; i < 5; i += 1) {
-    const response = await postJson(`${baseUrl}/api/media/image`, {
-      prompt: 'A blue bird on a branch',
-    });
+    const response = await postJson(`${baseUrl}/api/media/image`, { prompt: 'A blue bird on a branch' });
     assert.equal(response.status, 200);
     assert.equal((await response.json()).data, 'aGVsbG8=');
   }
-
-  const limited = await postJson(`${baseUrl}/api/media/image`, {
-    prompt: 'One more image',
-  });
+  const limited = await postJson(`${baseUrl}/api/media/image`, { prompt: 'One more image' });
   assert.equal(limited.status, 429);
+  assert.match((await limited.json()).error, /Image generation limit reached \(5 per 24 hours\)/);
   assert.equal(generationCount, 5);
+});
+
+test('image quota errors tell the user when the free allowance resets', async (t) => {
+  const imageClient = { generate: async () => { throw Object.assign(new Error('quota'), { status: 429 }); } };
+  const baseUrl = await startTestServer(t, null, { imageClient });
+  const response = await postJson(`${baseUrl}/api/media/image`, { prompt: 'x' });
+  assert.equal(response.status, 429);
+  assert.match((await response.json()).error, /resets at 00:00 UTC, in about/);
+});
+
+test('Cloudflare image client calls FLUX schnell and returns the real base64 image', async () => {
+  const { createCloudflareImageClient } = await import('./providers.js');
+  let call;
+  const client = createCloudflareImageClient(
+    { CLOUDFLARE_ACCOUNT_ID: 'acc', CLOUDFLARE_API_TOKEN: 'tok' },
+    async (url, init) => {
+      call = { url: String(url), auth: init.headers.Authorization, body: JSON.parse(init.body) };
+      return new Response(JSON.stringify({ result: { image: 'QUJD' }, success: true }), { status: 200 });
+    }
+  );
+  assert.deepEqual(await client.generate('a fox'), { mimeType: 'image/jpeg', data: 'QUJD' });
+  assert.equal(call.url, 'https://api.cloudflare.com/client/v4/accounts/acc/ai/run/@cf/black-forest-labs/flux-1-schnell');
+  assert.equal(call.auth, 'Bearer tok');
+  assert.deepEqual(call.body, { prompt: 'a fox', steps: 4 });
+  assert.equal(createCloudflareImageClient({}), null);
+});
+
+const sse = async (response) =>
+  (await response.text()).split('\n\n').map((c) => c.match(/^data: (.+)$/m)?.[1]).filter(Boolean).map((e) => JSON.parse(e));
+
+test('chat falls back to a free provider when Gemini is out of quota, and sends images only to vision providers', async (t) => {
+  const seen = [];
+  const mk = (name, vision, behaviour) => ({
+    name, vision,
+    async *stream({ messages }) { seen.push({ name, messages }); yield* behaviour(); },
+  });
+  const textOnly = mk('TextOnly', false, async function* () { yield 'no'; });
+  const vis = mk('Vision', true, async function* () { yield 'A '; yield 'cat.'; });
+  const ai = {
+    models: {
+      list: async () => (async function* () { yield { name: 'models/gemini-3.5-flash-lite', supportedActions: ['generateContent'] }; })(),
+      generateContentStream: async () => { throw Object.assign(new Error('quota'), { status: 429 }); },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai, { chatProviders: [textOnly, vis] });
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(32)]).toString('base64');
+  const response = await postJson(`${baseUrl}/api/chat`, {
+    messages: [{ role: 'user', text: 'What is this?', images: [{ mimeType: 'image/png', data: png }] }],
+  });
+  const events = await sse(response);
+  assert.equal(events.filter((e) => e.type === 'delta').map((e) => e.text).join(''), 'A cat.');
+  assert.equal(events.at(-1).type, 'done');
+  assert.deepEqual(seen.map((s) => s.name), ['Vision']);
+  assert.equal(seen[0].messages.at(-1).content[1].type, 'image_url');
+});
+
+test('chat reports used-up free quota with the reset time instead of a vague error', async (t) => {
+  const limited = { name: 'P', vision: true, async *stream() { throw Object.assign(new Error('429'), { status: 429 }); } };
+  const baseUrl = await startTestServer(t, null, { chatProviders: [limited] });
+  const events = await sse(await postJson(`${baseUrl}/api/chat`, { messages: [{ role: 'user', text: 'hi' }] }));
+  assert.equal(events.at(-1).type, 'error');
+  assert.match(events.at(-1).error, /free AI allowance is used up.*00:00 UTC/);
+});
+
+test('chat works with only a free provider key and enforces the per-IP daily limit', async (t) => {
+  const p = { name: 'P', vision: false, async *stream() { yield 'ok'; } };
+  const baseUrl = await startTestServer(t, null, { chatProviders: [p] });
+  for (let i = 0; i < 40; i += 1) {
+    const events = await sse(await postJson(`${baseUrl}/api/chat`, { messages: [{ role: 'user', text: 'hi' }] }));
+    assert.equal(events.at(-1).type, 'done');
+  }
+  const limited = await postJson(`${baseUrl}/api/chat`, { messages: [{ role: 'user', text: 'hi' }] });
+  assert.equal(limited.status, 429);
+  assert.match((await limited.json()).error, /Chat generation limit reached \(40 per 24 hours\)/);
+  const noKey = await startTestServer(t);
+  assert.equal((await postJson(`${noKey}/api/chat`, { messages: [{ role: 'user', text: 'hi' }] })).status, 503);
 });
 
 test('video generation returns a downloadable file and enforces the one-per-IP daily limit', async (t) => {
