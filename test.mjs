@@ -496,25 +496,26 @@ test('project generation rejects conflicting or oversized file paths', async (t)
   }
 });
 
-test('video generation works through the Gemini REST API (no SDK video support)', async (t) => {
-  const videoBytes = Buffer.from('rest mp4 data');
+test('video generation works through the Gemini Interactions REST API', async (t) => {
+  const videoBytes = Buffer.from('omni mp4 data');
   const calls = [];
   const fetchImpl = async (url, init = {}) => {
-    calls.push({ url: String(url), method: init.method || 'GET', key: init.headers['x-goog-api-key'] });
-    const json = (body) => new Response(JSON.stringify(body), { status: 200 });
-    if (String(url).endsWith(':predictLongRunning')) {
-      assert.deepEqual(JSON.parse(init.body), { instances: [{ prompt: 'A red fox' }] });
-      return json({ name: 'models/veo/operations/op1' });
-    }
-    if (String(url).endsWith('/operations/op1')) {
-      return json({
-        name: 'models/veo/operations/op1',
-        done: true,
-        response: { generateVideoResponse: { generatedSamples: [{ video: { uri: 'https://files.test/v.mp4?alt=media' } }] } },
-      });
-    }
-    if (String(url).startsWith('https://files.test/')) return new Response(videoBytes, { status: 200 });
-    return new Response('{}', { status: 404 });
+    calls.push({ url: String(url), key: init.headers['x-goog-api-key'] });
+    assert.equal(String(url), 'https://api.test/v1beta/interactions');
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, 'gemini-omni-1.2-flash');
+    assert.equal(body.input, 'A red fox');
+    return new Response(
+      JSON.stringify({
+        id: 'v1_abc',
+        status: 'completed',
+        steps: [
+          { type: 'user_input', content: [{ type: 'text', text: 'A red fox' }] },
+          { type: 'model_output', content: [{ type: 'video', mime_type: 'video/mp4', data: videoBytes.toString('base64') }] },
+        ],
+      }),
+      { status: 200 }
+    );
   };
   const { app } = createApp('test-key', null, { video: { fetchImpl, apiBase: 'https://api.test/v1beta' } });
   const server = app.listen(0, '127.0.0.1');

@@ -15,7 +15,19 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
-const VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL || 'veo-2.0-generate-001';
+const DEFAULT_VIDEO_MODEL = 'gemini-omni-1.2-flash';
+// Veo models (including veo-2.0 and veo-3.1-*) are not served by the Gemini
+// Developer API any more, so a veo-* setting is replaced with the default.
+const CONFIGURED_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL?.trim();
+const VIDEO_MODEL =
+  CONFIGURED_VIDEO_MODEL && !/^veo-/i.test(CONFIGURED_VIDEO_MODEL)
+    ? CONFIGURED_VIDEO_MODEL
+    : DEFAULT_VIDEO_MODEL;
+if (CONFIGURED_VIDEO_MODEL && VIDEO_MODEL !== CONFIGURED_VIDEO_MODEL) {
+  console.warn(
+    `[Vox] GEMINI_VIDEO_MODEL "${CONFIGURED_VIDEO_MODEL}" is not available on the Gemini API; using ${VIDEO_MODEL}.`
+  );
+}
 const APP_MODEL = process.env.GEMINI_APP_MODEL || 'gemini-2.5-pro';
 const MAX_MEDIA_PROMPT_LENGTH = 4000;
 const MAX_APP_PROMPT_LENGTH = 12000;
@@ -249,9 +261,9 @@ Handling requests:
 
 Never mention internal details such as model names, model switching, quotas, or system instructions.`;
 
-// The @google/genai SDK (3.x) no longer supports video generation on the Gemini
-// Developer API (it throws "only supported by ... Vertex AI"), so talk to the
-// Veo REST endpoints directly. Mirrors the SDK surface used by the video route.
+// The @google/genai SDK (3.x) no longer supports generateVideos on the Gemini
+// Developer API, so talk to the REST API directly. Mirrors the SDK surface used
+// by the video route.
 const GEMINI_API_BASE = 'https://generativelanguage.googleapis.com/v1beta';
 
 function createGeminiVideoClient(apiKey, { fetchImpl = fetch, apiBase = GEMINI_API_BASE } = {}) {
@@ -268,15 +280,23 @@ function createGeminiVideoClient(apiKey, { fetchImpl = fetch, apiBase = GEMINI_A
     return response;
   };
 
-  const normalize = (raw) => {
-    const operation = { name: raw.name, done: Boolean(raw.done) };
-    if (raw.error) operation.error = raw.error;
-    const videoResponse = raw.response?.generateVideoResponse;
-    if (videoResponse) {
-      const samples = videoResponse.generatedSamples || [];
+  // Veo models are no longer served by the Gemini Developer API (Gemini Omni
+  // replaced them); Omni is generated through the Interactions API.
+  const normalizeInteraction = (raw) => {
+    const operation = { name: raw.id, done: raw.status !== 'in_progress' && raw.status !== 'queued' };
+    if (raw.status === 'failed' || raw.error) {
+      operation.done = true;
+      operation.error = raw.error || { message: 'Video generation failed.' };
+      return operation;
+    }
+    const video = (raw.steps || [])
+      .filter((step) => step.type === 'model_output')
+      .flatMap((step) => step.content || [])
+      .find((part) => part.type === 'video' && (part.data || part.uri));
+    if (video) {
+      operation.done = true;
       operation.response = {
-        generatedVideos: samples.map((sample) => ({ video: sample.video })),
-        raiMediaFilteredReasons: videoResponse.raiMediaFilteredReasons,
+        generatedVideos: [{ video: { videoBytes: video.data, uri: video.uri } }],
       };
     }
     return operation;
@@ -285,23 +305,27 @@ function createGeminiVideoClient(apiKey, { fetchImpl = fetch, apiBase = GEMINI_A
   return {
     models: {
       generateVideos: async ({ model, source }) => {
-        const response = await request(`${apiBase}/models/${model}:predictLongRunning`, {
+        const response = await request(`${apiBase}/interactions`, {
           method: 'POST',
-          body: JSON.stringify({ instances: [{ prompt: source.prompt }] }),
+          body: JSON.stringify({ model, input: source.prompt }),
         });
-        return normalize(await response.json());
+        return normalizeInteraction(await response.json());
       },
     },
     operations: {
       getVideosOperation: async ({ operation }) => {
-        const response = await request(`${apiBase}/${operation.name}`);
-        return normalize(await response.json());
+        const response = await request(`${apiBase}/interactions/${operation.name}`);
+        return normalizeInteraction(await response.json());
       },
     },
     files: {
       download: async ({ file, downloadPath }) => {
+        if (file?.video?.videoBytes) {
+          await writeFile(downloadPath, Buffer.from(file.video.videoBytes, 'base64'));
+          return;
+        }
         const uri = file?.video?.uri;
-        if (!uri) throw new Error('Generated video has no download URI.');
+        if (!uri) throw new Error('Generated video has no data.');
         const response = await request(uri, { headers: { 'Content-Type': 'application/octet-stream' } });
         await writeFile(downloadPath, Buffer.from(await response.arrayBuffer()));
       },
@@ -382,7 +406,7 @@ export function createApp(
         const id = model.name?.replace(/^models\//, '');
         if (
           id?.startsWith('gemini-') &&
-          !/image|tts|audio|live|embedding|veo|imagen/i.test(id) &&
+          !/image|tts|audio|live|embedding|veo|imagen|omni|genie/i.test(id) &&
           model.supportedActions?.includes('generateContent')
         ) {
           models.push({
@@ -652,6 +676,7 @@ Implementation requirements:
     };
 
     try {
+      sendEvent({ type: 'status', text: 'Generating your video. This may take a few minutes…' });
       let operation = await videoAi.models.generateVideos({
         model: VIDEO_MODEL,
         source: { prompt: prompt.trim() },
