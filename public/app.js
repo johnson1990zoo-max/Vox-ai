@@ -799,10 +799,12 @@
         const conv =
           conversations.find((item) => item.id === conversationId) || getActiveConversation();
         const prompt = (result.text || '').trim() || 'Animated video from my images';
-        conv.messages.push({ role: 'user', text: `Create an animated video: ${prompt.slice(0, 500)}` });
+        conv.messages.push({ role: 'user', text: `Create a video: ${prompt.slice(0, 500)}` });
         conv.messages.push({
           role: 'model',
-          text: `Here is your animated video (${result.ext.toUpperCase()}), rendered in your browser.`,
+          text: result.cinematic
+            ? `Here is your cinematic video (${result.ext.toUpperCase()}). It's a stylized, procedurally rendered sequence made in your browser, not photorealistic footage.`
+            : `Here is your animated video (${result.ext.toUpperCase()}), rendered in your browser.`,
           mediaType: 'video',
           mediaUrl: result.url,
           videoExt: result.ext,

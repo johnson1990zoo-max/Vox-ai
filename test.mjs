@@ -535,3 +535,27 @@ test('video generation works through the Gemini Interactions REST API', async (t
   assert.deepEqual(Buffer.from(await download.arrayBuffer()), videoBytes);
   assert.ok(calls.every((call) => call.key === 'test-key'));
 });
+
+test('video planner returns a storyboard from the model and reports failures', async (t) => {
+  const ai = {
+    models: {
+      list: async () => createModelPager(),
+      generateContent: async ({ contents }) => {
+        assert.match(contents[0].parts[0].text, /neon city/);
+        return {
+          text: '```json\n{"scenes":[{"environment":"cyber_city","camera":"push_in","seconds":3,"caption":"Neon rain"}]}\n```',
+        };
+      },
+    },
+  };
+  const baseUrl = await startTestServer(t, ai);
+  const ok = await postJson(`${baseUrl}/api/video/plan`, { prompt: 'A neon city at night' });
+  assert.equal(ok.status, 200);
+  assert.equal((await ok.json()).scenes[0].environment, 'cyber_city');
+
+  const empty = await postJson(`${baseUrl}/api/video/plan`, { prompt: '  ' });
+  assert.equal(empty.status, 400);
+
+  const noKey = await startTestServer(t);
+  assert.equal((await postJson(`${noKey}/api/video/plan`, { prompt: 'x' })).status, 503);
+});

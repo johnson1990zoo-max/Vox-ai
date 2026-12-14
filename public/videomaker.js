@@ -314,6 +314,11 @@
     }
   }
 
+  function drawFrame(ctx, w, h, t, config, scenes) {
+    if (config.mode === 'cinematic') window.VoxCinema.renderFrame(ctx, w, h, t, config);
+    else renderFrame(ctx, w, h, t, config, scenes);
+  }
+
   function pickMime() {
     const candidates = [
       ['video/mp4;codecs=avc1.42E01E', 'mp4'],
@@ -349,6 +354,11 @@
 
   function normalizeConfig(input) {
     return {
+      mode: input.mode === 'cinematic' ? 'cinematic' : 'simple',
+      plan:
+        input.mode === 'cinematic'
+          ? window.VoxCinema.normalizePlan(input.plan, input.prompt || input.text)
+          : null,
       text: input.text || '',
       images: input.images || [],
       template: input.template || 'cinematic',
@@ -357,7 +367,7 @@
       motion: input.motion || 'fade',
       aspect: ASPECTS[input.aspect] ? input.aspect : '16:9',
       duration: clamp(Number(input.duration) || 8, 3, 30),
-      effects: { sparkles: true, vignette: true, grain: false, glow: true, ...(input.effects || {}) },
+      effects: { sparkles: true, vignette: true, grain: false, glow: true, letterbox: false, ...(input.effects || {}) },
     };
   }
 
@@ -372,7 +382,7 @@
   // Records the animation in real time to a video Blob.
   async function render(input, { canvas: given, onProgress, signal } = {}) {
     const config = normalizeConfig(input);
-    const scenes = buildScenes(config);
+    const scenes = config.mode === 'cinematic' ? null : buildScenes(config);
     const format = pickMime();
     if (!format) throw new Error('This browser cannot record video. Try a recent Chrome, Edge, Firefox or Safari.');
     const canvas = given || createCanvas(config);
@@ -394,7 +404,7 @@
       recorder.onstop = resolve;
     });
 
-    renderFrame(ctx, w, h, 0, config, scenes);
+    drawFrame(ctx, w, h, 0, config, scenes);
     recorder.start(250);
     const startedAt = performance.now();
     await new Promise((resolve, reject) => {
@@ -405,11 +415,11 @@
         }
         const t = (performance.now() - startedAt) / 1000;
         if (t >= config.duration) {
-          renderFrame(ctx, w, h, config.duration - 0.001, config, scenes);
+          drawFrame(ctx, w, h, config.duration - 0.001, config, scenes);
           resolve();
           return;
         }
-        renderFrame(ctx, w, h, t, config, scenes);
+        drawFrame(ctx, w, h, t, config, scenes);
         onProgress?.(t / config.duration);
         requestAnimationFrame(tick);
       };
@@ -435,7 +445,7 @@
     const root = document.getElementById('videoStudio');
     if (!root) return null;
     const $ = (id) => root.querySelector(`#${id}`);
-    const state = { images: [], previewId: 0, rendering: false, abort: null, onDone: null };
+    const state = { images: [], previewId: 0, rendering: false, abort: null, onDone: null, plan: null, planPrompt: '', fallback: null, fallbackPrompt: null };
     const els = {
       text: $('vsText'), template: $('vsTemplate'), palette: $('vsPalette'),
       background: $('vsBackground'), motion: $('vsMotion'), aspect: $('vsAspect'),
@@ -444,9 +454,32 @@
       files: $('vsFiles'), fileInfo: $('vsFileInfo'), clear: $('vsClear'),
       canvas: $('vsCanvas'), status: $('vsStatus'), progress: $('vsProgress'),
       create: $('vsCreate'), cancel: $('vsCancel'), close: $('vsClose'),
+      prompt: $('vsPrompt'), letterbox: $('vsLetterbox'), aiBackdrops: $('vsAiBackdrops'),
+      board: $('vsBoard'),
+    };
+    const modeInputs = root.querySelectorAll('input[name="vsMode"]');
+    const currentMode = () => root.querySelector('input[name="vsMode"]:checked')?.value || 'cinematic';
+    const applyMode = () => {
+      const cine = currentMode() === 'cinematic';
+      root.querySelectorAll('[data-simple]').forEach((el) => { el.hidden = cine; });
+      root.querySelectorAll('[data-cine]').forEach((el) => { el.hidden = !cine; });
+      els.board.hidden = !cine || els.board.children.length === 0;
+    };
+    modeInputs.forEach((input) => input.addEventListener('change', () => { applyMode(); }));
+
+    const livePlan = () => {
+      const prompt = els.prompt.value;
+      if (state.plan && state.planPrompt === prompt) return state.plan;
+      if (state.fallbackPrompt !== prompt) {
+        state.fallback = window.VoxCinema.normalizePlan(window.VoxCinema.fallbackPlan(prompt), prompt);
+        state.fallbackPrompt = prompt;
+      }
+      return state.fallback;
     };
 
     const currentConfig = () => ({
+      mode: currentMode(),
+      plan: currentMode() === 'cinematic' ? livePlan() : null,
       text: els.text.value,
       images: state.images,
       template: els.template.value,
@@ -458,6 +491,7 @@
       effects: {
         sparkles: els.sparkles.checked, vignette: els.vignette.checked,
         grain: els.grain.checked, glow: els.glow.checked,
+        letterbox: currentMode() === 'cinematic' && els.letterbox.checked && els.aspect.value === '16:9',
       },
     });
 
@@ -467,14 +501,14 @@
       const loop = () => {
         if (id !== state.previewId || state.rendering || root.hidden) return;
         const config = normalizeConfig(currentConfig());
-        const scenes = buildScenes(config);
+        const scenes = config.mode === 'cinematic' ? null : buildScenes(config);
         const [w, h] = ASPECTS[config.aspect];
         if (els.canvas.width !== w || els.canvas.height !== h) {
           els.canvas.width = w;
           els.canvas.height = h;
         }
         const t = ((performance.now() - t0) / 1000) % config.duration;
-        renderFrame(els.canvas.getContext('2d'), w, h, t, config, scenes);
+        drawFrame(els.canvas.getContext('2d'), w, h, t, config, scenes);
         requestAnimationFrame(loop);
       };
       requestAnimationFrame(loop);
@@ -514,10 +548,75 @@
       if (e.key === 'Escape' && !root.hidden) close();
     });
 
+    const loadDataImage = (data, mimeType) =>
+      new Promise((resolve, reject) => {
+        const img = new Image();
+        img.onload = () => resolve(img);
+        img.onerror = () => reject(new Error('Backdrop image could not be decoded.'));
+        img.src = `data:${mimeType || 'image/png'};base64,${data}`;
+      });
+
+    async function buildCinematicPlan(prompt, notes) {
+      let raw = null;
+      els.status.textContent = 'Planning your scenes…';
+      try {
+        const response = await fetch('/api/video/plan', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ prompt }),
+          signal: state.abort.signal,
+        });
+        if (response.ok) raw = await response.json();
+        else notes.push('Used the built-in storyboard (the planner was unavailable).');
+      } catch (err) {
+        if (err.name === 'AbortError') throw err;
+        notes.push('Used the built-in storyboard (the planner was unavailable).');
+      }
+      const plan = window.VoxCinema.normalizePlan(raw, prompt);
+      if (state.images.length) {
+        plan.scenes.forEach((scene, i) => { scene.backdrop = state.images[i % state.images.length]; });
+      } else if (els.aiBackdrops.checked) {
+        for (let i = 0; i < Math.min(4, plan.scenes.length); i += 1) {
+          els.status.textContent = `Generating backdrop ${i + 1} of ${Math.min(4, plan.scenes.length)}…`;
+          try {
+            const response = await fetch('/api/media/image', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                prompt: `Cinematic wide establishing shot, dramatic lighting, highly detailed, no text: ${plan.scenes[i].imagePrompt || plan.scenes[i].caption}`,
+              }),
+              signal: state.abort.signal,
+            });
+            if (!response.ok) throw new Error('unavailable');
+            const result = await response.json();
+            plan.scenes[i].backdrop = await loadDataImage(result.data, result.mimeType);
+          } catch (err) {
+            if (err.name === 'AbortError') throw err;
+            notes.push('AI backdrops were unavailable (quota or limits), so procedural scenes were used for the rest.');
+            break;
+          }
+        }
+      }
+      return plan;
+    }
+
+    function showBoard(plan) {
+      els.board.replaceChildren();
+      plan.scenes.forEach((scene, i) => {
+        const li = document.createElement('li');
+        li.textContent = `${scene.title || scene.caption || scene.environment} · ${scene.environment.replace('_', ' ')} · ${scene.camera.replace('_', ' ')} → ${scene.transition}`;
+        els.board.appendChild(li);
+      });
+      els.board.hidden = false;
+    }
+
     els.create.addEventListener('click', async () => {
-      const config = currentConfig();
-      if (!config.text.trim() && config.images.length === 0) {
-        els.status.textContent = 'Add some text or at least one image first.';
+      const cine = currentMode() === 'cinematic';
+      let config = currentConfig();
+      if (cine ? !els.prompt.value.trim() && state.images.length === 0 : !config.text.trim() && config.images.length === 0) {
+        els.status.textContent = cine
+          ? 'Describe the video you want first.'
+          : 'Add some text or at least one image first.';
         return;
       }
       state.rendering = true;
@@ -525,7 +624,25 @@
       els.create.disabled = true;
       els.progress.hidden = false;
       els.progress.value = 0;
-      els.status.textContent = 'Rendering in your browser. Keep this tab open…';
+      const notes = [];
+      if (cine) {
+        try {
+          const prompt = els.prompt.value.trim() || 'A cinematic montage of my images';
+          const plan = await buildCinematicPlan(prompt, notes);
+          state.plan = plan;
+          state.planPrompt = els.prompt.value;
+          showBoard(plan);
+          config = { ...currentConfig(), plan };
+        } catch (err) {
+          els.status.textContent = err.name === 'AbortError' ? 'Cancelled.' : err.message || 'Planning failed.';
+          state.rendering = false;
+          els.create.disabled = false;
+          els.progress.hidden = true;
+          if (!root.hidden) startPreview();
+          return;
+        }
+      }
+      els.status.textContent = `${notes.join(' ')} Rendering in your browser. Keep this tab open…`.trim();
       try {
         const result = await render(config, {
           canvas: els.canvas,
@@ -537,7 +654,7 @@
         els.status.textContent = '';
         const done = state.onDone;
         close();
-        done?.({ ...result, url: URL.createObjectURL(result.blob), text: config.text });
+        done?.({ ...result, url: URL.createObjectURL(result.blob), text: cine ? els.prompt.value : config.text, cinematic: cine });
       } catch (err) {
         els.status.textContent =
           err.name === 'AbortError' ? 'Cancelled.' : err.message || 'Rendering failed.';
@@ -550,15 +667,20 @@
     });
 
     return {
-      open({ text, onDone } = {}) {
+      open({ text, onDone, mode = 'cinematic' } = {}) {
         state.onDone = onDone;
-        if (typeof text === 'string' && text.trim()) els.text.value = text.trim();
+        const radio = root.querySelector(`input[name="vsMode"][value="${mode}"]`);
+        if (radio) radio.checked = true;
+        if (typeof text === 'string' && text.trim()) {
+          (mode === 'cinematic' ? els.prompt : els.text).value = text.trim();
+        }
+        applyMode();
         els.status.textContent = '';
         els.durationLabel.textContent = `${els.duration.value}s`;
         root.hidden = false;
         document.body.classList.add('video-studio-open');
         startPreview();
-        els.text.focus();
+        (mode === 'cinematic' ? els.prompt : els.text).focus();
       },
     };
   }
