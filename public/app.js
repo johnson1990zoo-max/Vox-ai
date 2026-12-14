@@ -175,6 +175,8 @@
   function renderMarkdown(rawText) {
     if (!rawText) return '';
 
+    rawText = rawText.replace(/\s*\[\[(?:v(?:o(?:x(?::[\s\S]*)?)?)?)?$/, '');
+    if (!rawText) return '';
     const math = extractMath(rawText);
     let html;
     if (window.marked && window.DOMPurify) {
@@ -788,9 +790,9 @@
     updateComposerState();
   }
 
-  async function generateMedia(type) {
-    const prompt = promptInput.value.trim();
-    if (!prompt || isStreaming) return;
+  async function generateMedia(type, options = {}) {
+    const prompt = options.prompt || promptInput.value.trim();
+    if (!prompt || (isStreaming && !options.fromChat)) return;
 
     editingMsgIndex = null;
     const conv = getActiveConversation();
@@ -798,7 +800,7 @@
       conv.title = deriveTitle(prompt);
     }
 
-    conv.messages.push({ role: 'user', text: prompt });
+    if (!options.fromChat) conv.messages.push({ role: 'user', text: prompt });
     const assistantMsg = {
       role: 'model',
       text: type === 'video'
@@ -810,8 +812,10 @@
     conv.updatedAt = Date.now();
     conversations = [conv, ...conversations.filter((item) => item.id !== conv.id)];
     saveConversations();
-    promptInput.value = '';
-    autoResizeInput();
+    if (!options.fromChat) {
+      promptInput.value = '';
+      autoResizeInput();
+    }
     isStreaming = true;
     updateComposerState();
     renderSidebar();
@@ -903,9 +907,9 @@
     }
   }
 
-  async function generateProject() {
-    const prompt = promptInput.value.trim();
-    if (!prompt || isStreaming) return;
+  async function generateProject(options = {}) {
+    const prompt = options.prompt || promptInput.value.trim();
+    if (!prompt || (isStreaming && !options.fromChat)) return;
 
     editingMsgIndex = null;
     const conv = getActiveConversation();
@@ -913,7 +917,7 @@
       conv.title = deriveTitle(prompt);
     }
 
-    conv.messages.push({ role: 'user', text: prompt });
+    if (!options.fromChat) conv.messages.push({ role: 'user', text: prompt });
     const assistantMsg = {
       role: 'model',
       text: 'Building your app project. This may take a moment…',
@@ -923,8 +927,10 @@
     conv.updatedAt = Date.now();
     conversations = [conv, ...conversations.filter((item) => item.id !== conv.id)];
     saveConversations();
-    promptInput.value = '';
-    autoResizeInput();
+    if (!options.fromChat) {
+      promptInput.value = '';
+      autoResizeInput();
+    }
     isStreaming = true;
     updateComposerState();
     renderSidebar();
@@ -1153,6 +1159,15 @@
         isStreaming = false;
       }
 
+      const actionMatch = assistantMsg.isError
+        ? null
+        : assistantMsg.text.match(/\[\[vox:(image|video|project):\s*([\s\S]*?)\]\]/);
+      if (actionMatch) {
+        assistantMsg.text = assistantMsg.text
+          .replace(/\s*\[\[vox:[\s\S]*$/, '')
+          .trim();
+      }
+
       if (!assistantMsg.text) {
         const idx = conv.messages.indexOf(assistantMsg);
         if (idx !== -1) conv.messages.splice(idx, 1);
@@ -1163,6 +1178,13 @@
       if (ownsRequest) updateComposerState();
       renderSidebar();
       if (activeId === conv.id) renderMessages();
+
+      if (actionMatch && ownsRequest && activeId === conv.id) {
+        const [, kind, actionPrompt] = actionMatch;
+        const options = { prompt: actionPrompt.trim(), fromChat: true };
+        if (kind === 'project') generateProject(options);
+        else generateMedia(kind, options);
+      }
     }
   }
 
