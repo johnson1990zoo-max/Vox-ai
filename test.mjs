@@ -6,7 +6,10 @@ import test from 'node:test';
 import { createApp } from './server.js';
 
 async function startTestServer(t, aiClient = null) {
-  const { app } = createApp(null, aiClient);
+  const { app } = createApp(null, aiClient, {
+    magicHourKey: '',
+    videoClient: aiClient?.models?.generateVideos ? aiClient : null,
+  });
   const server = app.listen(0, '127.0.0.1');
   await once(server, 'listening');
   t.after(() => new Promise((resolve) => server.close(resolve)));
@@ -310,7 +313,7 @@ test('image generation returns media and enforces the per-IP limit', async (t) =
   assert.equal(generationCount, 5);
 });
 
-test('video generation returns a downloadable file and enforces the five-per-IP daily limit', async (t) => {
+test('video generation returns a downloadable file and enforces the one-per-IP daily limit', async (t) => {
   const videoBytes = Buffer.from('fake mp4 data');
   let generationCount = 0;
   const ai = {
@@ -334,7 +337,7 @@ test('video generation returns a downloadable file and enforces the five-per-IP 
   };
   const baseUrl = await startTestServer(t, ai);
 
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 1; i += 1) {
     const response = await postJson(`${baseUrl}/api/media/video`, {
       prompt: 'A blue bird flying across a lake',
     });
@@ -356,11 +359,11 @@ test('video generation returns a downloadable file and enforces the five-per-IP 
     prompt: 'One more video',
   });
   assert.equal(limited.status, 429);
-  assert.match((await limited.json()).error, /Video generation limit reached \(5 per 24 hours\)/);
-  assert.equal(generationCount, 5);
+  assert.match((await limited.json()).error, /Video generation limit reached \(1 per 24 hours\)/);
+  assert.equal(generationCount, 1);
 });
 
-test('video generation reports Google operation failures clearly', async (t) => {
+test('video generation reports Magic Hour operation failures clearly', async (t) => {
   const ai = {
     models: {
       generateVideos: async () => ({
@@ -382,7 +385,7 @@ test('video generation reports Google operation failures clearly', async (t) => 
 
   assert.equal(response.status, 200);
   assert.equal(events.at(-1).type, 'error');
-  assert.match(events.at(-1).error, /Gemini video-generation quota reached/);
+  assert.match(events.at(-1).error, /Magic Hour could not complete this video: Video quota exhausted/);
 });
 
 test('project generation returns a safe ZIP and enforces the per-IP limit', async (t) => {
@@ -496,46 +499,6 @@ test('project generation rejects conflicting or oversized file paths', async (t)
   }
 });
 
-test('video generation works through the Gemini Interactions REST API', async (t) => {
-  const videoBytes = Buffer.from('omni mp4 data');
-  const calls = [];
-  const fetchImpl = async (url, init = {}) => {
-    calls.push({ url: String(url), key: init.headers['x-goog-api-key'] });
-    assert.equal(String(url), 'https://api.test/v1beta/interactions');
-    const body = JSON.parse(init.body);
-    assert.equal(body.model, 'gemini-omni-1.2-flash');
-    assert.equal(body.input, 'A red fox');
-    return new Response(
-      JSON.stringify({
-        id: 'v1_abc',
-        status: 'completed',
-        steps: [
-          { type: 'user_input', content: [{ type: 'text', text: 'A red fox' }] },
-          { type: 'model_output', content: [{ type: 'video', mime_type: 'video/mp4', data: videoBytes.toString('base64') }] },
-        ],
-      }),
-      { status: 200 }
-    );
-  };
-  const { app } = createApp('test-key', null, { video: { fetchImpl, apiBase: 'https://api.test/v1beta' } });
-  const server = app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  t.after(() => new Promise((resolve) => server.close(resolve)));
-  const baseUrl = `http://127.0.0.1:${server.address().port}`;
-
-  const response = await postJson(`${baseUrl}/api/media/video`, { prompt: 'A red fox' });
-  const events = (await response.text())
-    .split('\n\n')
-    .map((chunk) => chunk.match(/^data: (.+)$/m)?.[1])
-    .filter(Boolean)
-    .map((event) => JSON.parse(event));
-  const result = events.find((event) => event.type === 'done');
-  assert.ok(result?.url, JSON.stringify(events));
-  const download = await fetch(new URL(result.url, baseUrl));
-  assert.deepEqual(Buffer.from(await download.arrayBuffer()), videoBytes);
-  assert.ok(calls.every((call) => call.key === 'test-key'));
-});
-
 test('video planner returns a storyboard from the model and reports failures', async (t) => {
   const ai = {
     models: {
@@ -588,4 +551,52 @@ test('MP4 conversion validates its input', async (t) => {
     body: Buffer.from('tiny'),
   });
   assert.equal(response.status, 400);
+});
+
+test('Magic Hour client creates a free-plan job, polls it and downloads the MP4', async (t) => {
+  const videoBytes = Buffer.from('00000018667479706d703432', 'hex');
+  const calls = [];
+  let polls = 0;
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', auth: init.headers?.Authorization, body: init.body });
+    const json = (body) => new Response(JSON.stringify(body), { status: 200 });
+    if (String(url).endsWith('/account')) return json({ credits: 300 });
+    if (String(url).endsWith('/text-to-video')) return json({ id: 'p1', credits_charged: 120 });
+    if (String(url).endsWith('/video-projects/p1')) {
+      polls += 1;
+      return json(polls < 2 ? { id: 'p1', status: 'rendering' } : { id: 'p1', status: 'complete', downloads: [{ url: 'https://cdn.test/v.mp4' }] });
+    }
+    if (String(url) === 'https://cdn.test/v.mp4') return new Response(videoBytes, { status: 200 });
+    return new Response('{}', { status: 404 });
+  };
+  const { app } = createApp(null, null, { magicHourKey: 'mh-test-key', video: { fetchImpl, apiBase: 'https://mh.test/v1' } });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const response = await postJson(`${baseUrl}/api/media/video`, { prompt: 'A red fox in snow', aspectRatio: '9:16', duration: 5 });
+  const events = (await response.text()).split('\n\n').map((c) => c.match(/^data: (.+)$/m)?.[1]).filter(Boolean).map((e) => JSON.parse(e));
+  const done = events.find((e) => e.type === 'done');
+  assert.ok(done?.url, JSON.stringify(events));
+  const created = JSON.parse(calls.find((c) => c.url.endsWith('/text-to-video')).body);
+  assert.deepEqual(created, { end_seconds: 5, aspect_ratio: '9:16', style: { prompt: 'A red fox in snow' }, name: 'Vox AI video', model: 'ltx-2.5', resolution: '480p', audio: true });
+  assert.equal(calls[0].auth, 'Bearer mh-test-key');
+  assert.equal(calls.find((c) => c.url === 'https://cdn.test/v.mp4').auth, undefined);
+  const download = await fetch(new URL(done.url, baseUrl));
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), videoBytes);
+});
+
+test('AI video refuses when credits are short, and validates free-plan limits', async (t) => {
+  const fetchImpl = async (url) => new Response(JSON.stringify({ credits: 10 }), { status: 200 });
+  const { app } = createApp(null, null, { magicHourKey: 'k', video: { fetchImpl, apiBase: 'https://mh.test/v1' } });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', aspectRatio: '1:1' })).status, 400);
+  assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', duration: 15 })).status, 400);
+  assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', image: { mimeType: 'image/png', data: 'AAAA' } })).status, 400);
+  const short = await postJson(`${baseUrl}/api/media/video`, { prompt: 'x' });
+  assert.equal(short.status, 402);
+  assert.match((await short.json()).error, /Not enough Magic Hour credits/);
 });
