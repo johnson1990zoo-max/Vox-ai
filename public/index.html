@@ -399,17 +399,31 @@
                 <span>Image</span>
               </button>
               <button
+                id="generateAiVideoBtn"
+                type="button"
+                class="media-gen-btn"
+                title="Generate real AI video footage from text or an image"
+                aria-label="Generate AI video"
+              >
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <rect x="3" y="5" width="13" height="14" rx="3" />
+                  <path d="m16 10 5-3v10l-5-3z" stroke-linecap="round" stroke-linejoin="round" />
+                  <path d="M8.5 9.5v5M6 12h5" stroke-linecap="round" />
+                </svg>
+                <span>AI video</span>
+              </button>
+              <button
                 id="generateVideoBtn"
                 type="button"
                 class="media-gen-btn"
-                title="Make an animated video from text and images (free, in-browser)"
-                aria-label="Create video"
+                title="Make a motion-graphics video from text and images (free, in-browser, not AI footage)"
+                aria-label="Create motion-graphics video"
               >
                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
                   <rect x="3" y="5" width="13" height="14" rx="3" />
                   <path d="m16 10 5-3v10l-5-3z" stroke-linecap="round" stroke-linejoin="round" />
                 </svg>
-                <span>Video</span>
+                <span>Motion</span>
               </button>
               <button
                 id="sendBtn"
@@ -436,13 +450,72 @@
       </main>
     </div>
 
+    <div id="aiVideo" class="vs-overlay" hidden role="dialog" aria-modal="true" aria-label="AI video generator">
+      <div class="vs-panel av-panel">
+        <div class="vs-head">
+          <h2>AI video generator</h2>
+          <button id="avClose" type="button" class="vs-x" aria-label="Close">&times;</button>
+        </div>
+        <p class="vs-note">Generates real AI footage with Google Gemini Omni (clips of 3 to 15 seconds, with sound). It runs on Google's servers and needs a billing-enabled Gemini API key on the server; Google charges roughly $0.07 per second at 720p. Generation takes about 1 to 5 minutes.</p>
+        <div class="vs-body">
+          <div class="vs-controls">
+            <label>Describe the video
+              <textarea id="avPrompt" rows="5" maxlength="4000" placeholder="A slow aerial shot over misty mountains at sunrise, cinematic, natural lighting"></textarea>
+            </label>
+            <div class="vs-grid">
+              <label>Format
+                <select id="avAspect">
+                  <option value="16:9">Landscape 16:9</option>
+                  <option value="9:16">Portrait 9:16</option>
+                </select>
+              </label>
+              <label>Length
+                <select id="avDuration">
+                  <option value="3">3 seconds</option>
+                  <option value="5" selected>5 seconds</option>
+                  <option value="8">8 seconds</option>
+                  <option value="10">10 seconds</option>
+                  <option value="15">15 seconds</option>
+                </select>
+              </label>
+              <label>Quality
+                <select id="avResolution">
+                  <option value="720p" selected>720p</option>
+                  <option value="360p">360p (cheaper, faster)</option>
+                </select>
+              </label>
+            </div>
+            <div class="vs-images">
+              <label class="vs-upload">Starting image (optional, image-to-video)
+                <input id="avImage" type="file" accept="image/png,image/jpeg,image/webp" />
+              </label>
+              <button id="avImageClear" type="button" class="vs-link" hidden>Remove image</button>
+            </div>
+            <img id="avImagePreview" class="av-image-preview" alt="Starting image preview" hidden />
+          </div>
+          <div class="vs-preview">
+            <div class="av-stage" id="avStage" aria-live="polite">
+              <p class="av-stage-title" id="avStageTitle">Ready when you are.</p>
+              <div class="image-progress-track" id="avTrack" hidden><div class="image-progress-bar"></div></div>
+              <p class="av-stage-time" id="avTime"></p>
+            </div>
+            <p id="avStatus" class="vs-status" role="status"></p>
+            <div class="vs-actions">
+              <button id="avCancel" type="button" class="vs-secondary">Cancel</button>
+              <button id="avCreate" type="button" class="vs-primary">Generate AI video</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
     <div id="videoStudio" class="vs-overlay" hidden role="dialog" aria-modal="true" aria-label="Video studio">
       <div class="vs-panel">
         <div class="vs-head">
           <h2>Video studio</h2>
           <button id="vsClose" type="button" class="vs-x" aria-label="Close">&times;</button>
         </div>
-        <p class="vs-note">Free videos rendered in your browser. Cinematic mode builds stylized, procedurally animated scenes (cities, space, tech, AI characters) with camera moves, transitions and lighting. It is not photorealistic AI-generated footage.</p>
+        <p class="vs-note">Motion graphics, not AI footage. Free videos rendered in your browser. For real AI-generated footage use the AI video button. Cinematic mode builds stylized, procedurally animated scenes (cities, space, tech, AI characters) with camera moves, transitions and lighting. It is not photorealistic AI-generated footage.</p>
         <div class="vs-modes" role="tablist">
           <label><input type="radio" name="vsMode" value="cinematic" checked /> Cinematic scenes</label>
           <label><input type="radio" name="vsMode" value="simple" /> Text &amp; images</label>
@@ -538,6 +611,7 @@
     <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/dompurify@3.2.0/dist/purify.min.js"></script>
     <script src="https://cdnjs.cloudflare.com/ajax/libs/highlight.js/11.10.0/highlight.min.js"></script>
+    <script src="/aivideo.js"></script>
     <script src="/cinema.js"></script>
     <script src="/videomaker.js"></script>
     <script src="/app.js"></script>

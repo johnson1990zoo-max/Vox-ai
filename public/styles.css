@@ -299,3 +299,11 @@ body.video-studio-open { overflow: hidden; }
   .image-actions .media-download-link { flex: 1; text-align: center; }
   .generated-image, .generated-video { max-height: 55vh; }
 }
+
+/* AI video generator */
+.av-panel { width: min(900px, 100%); }
+.av-image-preview { display: block; max-width: 100%; max-height: 160px; margin-top: 10px; border-radius: 10px; border: 1px solid var(--border-subtle); }
+.av-stage { display: flex; flex-direction: column; justify-content: center; gap: 12px; min-height: 160px; padding: 18px; border: 1px solid var(--border-glow); border-radius: 14px; background: radial-gradient(circle at 30% 20%, rgba(139,92,246,0.18), rgba(56,189,248,0.06)); }
+.av-stage-title { margin: 0; font-size: 0.95rem; font-weight: 600; }
+.av-stage-time { margin: 0; color: var(--text-muted); font-size: 0.8rem; }
+@media (max-width: 760px) { .vs-body { grid-template-columns: 1fr; } .vs-grid { grid-template-columns: 1fr 1fr; } }

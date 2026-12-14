@@ -382,7 +382,7 @@ test('video generation reports Google operation failures clearly', async (t) => 
 
   assert.equal(response.status, 200);
   assert.equal(events.at(-1).type, 'error');
-  assert.match(events.at(-1).error, /Gemini video-generation quota reached/);
+  assert.match(events.at(-1).error, /Google AI video quota reached/);
 });
 
 test('project generation returns a safe ZIP and enforces the per-IP limit', async (t) => {
@@ -588,4 +588,52 @@ test('MP4 conversion validates its input', async (t) => {
     body: Buffer.from('tiny'),
   });
   assert.equal(response.status, 400);
+});
+
+test('AI video sends image, portrait ratio and duration to Omni and downloads a hosted file', async (t) => {
+  const videoBytes = Buffer.from('00000018667479706d703432', 'hex');
+  const calls = [];
+  const fetchImpl = async (url, init = {}) => {
+    calls.push({ url: String(url), method: init.method || 'GET', body: init.body });
+    const json = (body) => new Response(JSON.stringify(body), { status: 200 });
+    if (String(url).endsWith('/interactions')) {
+      return json({ id: 'i1', status: 'in_progress' });
+    }
+    if (String(url).endsWith('/interactions/i1')) {
+      return json({ id: 'i1', status: 'completed', output_video: { uri: 'https://api.test/v1beta/files/abc123' } });
+    }
+    if (String(url).endsWith('/files/abc123')) return json({ state: 'ACTIVE' });
+    if (String(url).includes('/files/abc123:download')) return new Response(videoBytes, { status: 200 });
+    return new Response('{}', { status: 404 });
+  };
+  const { app } = createApp('test-key', null, { video: { fetchImpl, apiBase: 'https://api.test/v1beta', pollMs: 1 } });
+  const server = app.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const baseUrl = `http://127.0.0.1:${server.address().port}`;
+  const png = Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), Buffer.alloc(32)]).toString('base64');
+
+  const response = await postJson(`${baseUrl}/api/media/video`, {
+    prompt: 'Make the dog run', aspectRatio: '9:16', duration: 6, image: { mimeType: 'image/png', data: png },
+  });
+  const events = (await response.text()).split('\n\n').map((c) => c.match(/^data: (.+)$/m)?.[1]).filter(Boolean).map((e) => JSON.parse(e));
+  const done = events.find((e) => e.type === 'done');
+  assert.ok(done?.url, JSON.stringify(events));
+  const created = JSON.parse(calls[0].body);
+  assert.equal(created.model, 'gemini-omni-1.2-flash');
+  assert.equal(created.input[0].type, 'image');
+  assert.equal(created.input[1].text, 'Make the dog run');
+  assert.deepEqual(created.response_format, { type: 'video', aspect_ratio: '9:16', duration: '6s', resolution: '720p' });
+  const download = await fetch(new URL(done.url, baseUrl));
+  assert.deepEqual(Buffer.from(await download.arrayBuffer()), videoBytes);
+});
+
+test('AI video validates aspect ratio, duration and image, and gives honest auth errors', async (t) => {
+  const ai = { models: { generateVideos: async () => { const e = new Error('no'); e.status = 403; throw e; } } };
+  const baseUrl = await startTestServer(t, ai);
+  assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', aspectRatio: '1:1' })).status, 400);
+  assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', duration: 99 })).status, 400);
+  assert.equal((await postJson(`${baseUrl}/api/media/video`, { prompt: 'x', image: { mimeType: 'image/png', data: 'AAAA' } })).status, 400);
+  const response = await postJson(`${baseUrl}/api/media/video`, { prompt: 'x' });
+  assert.match(await response.text(), /billing-enabled/);
 });
