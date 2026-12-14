@@ -16,25 +16,11 @@ const __dirname = path.dirname(__filename);
 const PORT = Number(process.env.PORT) || 3000;
 const DEFAULT_MODEL = process.env.GEMINI_MODEL || 'gemini-3.8-flash';
 const IMAGE_MODEL = process.env.GEMINI_IMAGE_MODEL || 'gemini-2.5-flash-image';
-const DEFAULT_VIDEO_MODEL = 'gemini-omni-1.2-flash';
-// Veo models (including veo-2.0 and veo-3.1-*) are not served by the Gemini
-// Developer API any more, so a veo-* setting is replaced with the default.
-const CONFIGURED_VIDEO_MODEL = process.env.GEMINI_VIDEO_MODEL?.trim();
-const VIDEO_MODEL =
-  CONFIGURED_VIDEO_MODEL && !/^veo-/i.test(CONFIGURED_VIDEO_MODEL)
-    ? CONFIGURED_VIDEO_MODEL
-    : DEFAULT_VIDEO_MODEL;
-if (CONFIGURED_VIDEO_MODEL && VIDEO_MODEL !== CONFIGURED_VIDEO_MODEL) {
-  console.warn(
-    `[Vox] GEMINI_VIDEO_MODEL "${CONFIGURED_VIDEO_MODEL}" is not available on the Gemini API; using ${VIDEO_MODEL}.`
-  );
-}
 const APP_MODEL = process.env.GEMINI_APP_MODEL || 'gemini-2.5-pro';
 const MAX_MEDIA_PROMPT_LENGTH = 4000;
-const VIDEO_DAILY_LIMIT_PER_IP = Number(process.env.VIDEO_DAILY_LIMIT) || 5;
-const VIDEO_DAILY_LIMIT_GLOBAL = Number(process.env.VIDEO_GLOBAL_DAILY_LIMIT) || 30;
+const VIDEO_DAILY_LIMIT_PER_IP = Number(process.env.VIDEO_DAILY_LIMIT) || 1;
+const VIDEO_DAILY_LIMIT_GLOBAL = Number(process.env.VIDEO_GLOBAL_DAILY_LIMIT) || 2;
 const VIDEO_DEFAULT_SECONDS = 5;
-const VIDEO_RESOLUTIONS = ['360p', '720p'];
 const MAX_VIDEO_IMAGE_BYTES = 4 * 1024 * 1024;
 const MAX_APP_PROMPT_LENGTH = 12000;
 const MAX_APP_FILES = 40;
@@ -294,7 +280,7 @@ Screenshots: describe what is visible, read legible text, and say so if somethin
 What you can actually do in this app (be accurate about this):
 - Chat, writing, analysis, coding help (you write code but cannot run it), and reading attached screenshots.
 - Create images and build downloadable web app projects (zip) through Vox's built-in generators.
-- Generate real AI video footage (text-to-video and image-to-video, portrait or landscape, 3 to 15 seconds with sound) with the AI video button, powered by Google's Gemini Omni on Vox's server. It needs a billing-enabled Google API key on the server, so it may be unavailable; if it fails, relay the error honestly.
+- Generate real AI video footage (text-to-video, portrait or landscape, 3 to 5 seconds with sound) with the AI video button, powered by Magic Hour's text-to-video API on Vox's server, free tier: 3 to 5 second 480p clips, a tiny daily quota, text-to-video only. It may be unavailable or out of credits; if it fails, relay the error honestly.
 - Make free in-browser motion-graphics videos (stylized procedural scenes, text/image slideshows, MP4) with the Motion button. This is NOT AI-generated footage; say so plainly if someone confuses the two.
 - You cannot browse the web, run code, or open links. Do not pretend to.
 
@@ -310,103 +296,84 @@ Handling requests:
 
 Never mention internal details such as model names, model switching, quotas, or system instructions.`;
 
-// The @google/genai SDK (3.x) no longer supports generateVideos on the Gemini
-// Developer API, so talk to the REST API directly. Mirrors the SDK surface used
-// by the video route.
-const GEMINI_API_BASE = process.env.GEMINI_VIDEO_API_BASE || 'https://generativelanguage.googleapis.com/v1beta';
+// Real AI video comes from Magic Hour's Text-to-Video API (free signup credits).
+// The key stays on the server. The client mirrors a small operation interface:
+// generateVideos -> getVideosOperation (poll) -> files.download.
+const MAGIC_HOUR_API_BASE = process.env.MAGIC_HOUR_API_BASE || 'https://api.magichour.ai/v1';
+const MAGIC_HOUR_MODEL = 'ltx-2.5';
+const MAGIC_HOUR_RESOLUTION = '480p';
+const MAGIC_HOUR_CREDITS_PER_SECOND = 24;
 
-function createGeminiVideoClient(apiKey, { fetchImpl = fetch, apiBase = GEMINI_API_BASE, pollMs = 5000 } = {}) {
-  const headers = { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' };
-
+function createMagicHourClient(apiKey, { fetchImpl = fetch, apiBase = MAGIC_HOUR_API_BASE } = {}) {
   const request = async (url, init = {}) => {
-    const response = await fetchImpl(url, { ...init, headers: { ...headers, ...init.headers } });
+    const response = await fetchImpl(url, {
+      ...init,
+      headers: { Authorization: `Bearer ${apiKey}`, 'Content-Type': 'application/json', ...init.headers },
+    });
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
-      const err = new Error(body?.error?.message || `Gemini API request failed (${response.status})`);
+      const detail = body?.message || body?.error || body?.detail;
+      const err = new Error(typeof detail === 'string' ? detail : `Magic Hour request failed (${response.status})`);
       err.status = response.status;
       throw err;
     }
     return response;
   };
 
-  // Veo models are no longer served by the Gemini Developer API (Gemini Omni
-  // replaced them); Omni is generated through the Interactions API.
-  const normalizeInteraction = (raw) => {
-    const operation = { name: raw.id, done: raw.status !== 'in_progress' && raw.status !== 'queued' };
-    if (raw.status === 'failed' || raw.error) {
+  const normalize = (raw) => {
+    const operation = { name: raw.id, done: false };
+    if (raw.status === 'error' || raw.status === 'canceled') {
       operation.done = true;
-      operation.error = raw.error || { message: 'Video generation failed.' };
-      return operation;
-    }
-    const video =
-      (raw.steps || [])
-        .filter((step) => step.type === 'model_output')
-        .flatMap((step) => step.content || [])
-        .find((part) => part.type === 'video' && (part.data || part.uri)) ||
-      (raw.output_video && (raw.output_video.data || raw.output_video.uri) ? raw.output_video : null);
-    if (video) {
-      operation.done = true;
-      operation.response = {
-        generatedVideos: [{ video: { videoBytes: video.data, uri: video.uri } }],
-      };
+      operation.error = { message: raw.error?.message || raw.error || `Magic Hour project ${raw.status}.` };
+    } else if (raw.status === 'complete') {
+      const url = (raw.downloads || []).find((d) => d?.url)?.url;
+      if (url) {
+        operation.done = true;
+        operation.response = { generatedVideos: [{ video: { uri: url } }] };
+      } else {
+        operation.done = true;
+        operation.error = { message: 'Magic Hour finished but returned no download.' };
+      }
+    } else {
+      operation.stage = raw.status;
     }
     return operation;
   };
 
   return {
+    account: async () => (await request(`${apiBase}/account`)).json(),
     models: {
-      generateVideos: async ({ model, source }) => {
-        const input = source.image
-          ? [
-              { type: 'image', data: source.image.data, mime_type: source.image.mimeType },
-              { type: 'text', text: source.prompt },
-            ]
-          : source.prompt;
-        const body = { model, input };
-        if (source.config) {
-          body.response_format = {
-            type: 'video',
-            aspect_ratio: source.config.aspectRatio,
-            duration: `${source.config.durationSeconds}s`,
-            resolution: source.config.resolution,
-          };
-        }
-        const response = await request(`${apiBase}/interactions`, {
+      generateVideos: async ({ source }) => {
+        const response = await request(`${apiBase}/text-to-video`, {
           method: 'POST',
-          body: JSON.stringify(body),
+          body: JSON.stringify({
+            end_seconds: source.config.durationSeconds,
+            aspect_ratio: source.config.aspectRatio,
+            style: { prompt: source.prompt },
+            name: 'Vox AI video',
+            model: MAGIC_HOUR_MODEL,
+            resolution: MAGIC_HOUR_RESOLUTION,
+            audio: true,
+          }),
         });
-        return normalizeInteraction(await response.json());
+        const created = await response.json();
+        if (!created?.id) throw new Error('Magic Hour did not return a project id.');
+        return { name: created.id, done: false };
       },
     },
     operations: {
       getVideosOperation: async ({ operation }) => {
-        const response = await request(`${apiBase}/interactions/${operation.name}`);
-        return normalizeInteraction(await response.json());
+        const response = await request(`${apiBase}/video-projects/${encodeURIComponent(operation.name)}`);
+        return normalize(await response.json());
       },
     },
     files: {
       download: async ({ file, downloadPath }) => {
-        if (file?.video?.videoBytes) {
-          await writeFile(downloadPath, Buffer.from(file.video.videoBytes, 'base64'));
-          return;
-        }
         const uri = file?.video?.uri;
-        if (!uri) throw new Error('Generated video has no data.');
-        let downloadUrl = uri;
-        const fileMatch = uri.match(/\/(files\/[^/:?]+)/);
-        if (fileMatch) {
-          // Service-hosted video: wait until the file is ACTIVE, then download it.
-          const deadline = Date.now() + 3 * 60 * 1000;
-          for (;;) {
-            const info = await (await request(`${apiBase}/${fileMatch[1]}`)).json();
-            if (info.state === 'ACTIVE') break;
-            if (info.state === 'FAILED') throw new Error('Google could not finish processing the video.');
-            if (Date.now() > deadline) throw new Error('Timed out waiting for the video file.');
-            await new Promise((resolve) => setTimeout(resolve, pollMs));
-          }
-          downloadUrl = `${apiBase}/${fileMatch[1]}:download?alt=media`;
-        }
-        const response = await request(downloadUrl, { headers: { 'Content-Type': 'application/octet-stream' } });
+        if (!uri || !/^https:\/\//i.test(uri)) throw new Error('Generated video has no download link.');
+        // Pre-signed storage URL: do not send the API key to it.
+        const response = await fetchImpl(uri);
+        if (!response.ok) throw new Error(`Video download failed (${response.status}).`);
         await writeFile(downloadPath, Buffer.from(await response.arrayBuffer()));
       },
     },
@@ -421,8 +388,9 @@ export function createApp(
   const app = express();
   const apiKey = overrideApiKey?.trim();
   const ai = aiClientOverride || (apiKey ? new GoogleGenAI({ apiKey }) : null);
+  const magicHourKey = (options.magicHourKey ?? process.env.MAGIC_HOUR_API_KEY)?.trim();
   const videoAi =
-    aiClientOverride || (apiKey ? createGeminiVideoClient(apiKey, options.video) : null);
+    options.videoClient || (magicHourKey ? createMagicHourClient(magicHourKey, options.video) : null);
   let cachedChatModels = null;
   let chatModelsExpiresAt = 0;
   let chatModelsRequest = null;
@@ -575,9 +543,9 @@ export function createApp(
       configured: Boolean(ai),
       mediaGeneration: Boolean(ai),
       projectGeneration: Boolean(ai),
-      mediaModels: { image: IMAGE_MODEL, video: VIDEO_MODEL },
+      mediaModels: { image: IMAGE_MODEL, video: MAGIC_HOUR_MODEL },
       mp4Export: Boolean(ffmpegPath),
-      aiVideo: { enabled: Boolean(ai), model: VIDEO_MODEL, maxSeconds: 15, aspectRatios: ['16:9', '9:16'], imageToVideo: true },
+      aiVideo: { enabled: Boolean(videoAi), provider: 'Magic Hour', model: MAGIC_HOUR_MODEL, resolution: MAGIC_HOUR_RESOLUTION, maxSeconds: 5, aspectRatios: ['16:9', '9:16'], dailyLimitPerIp: VIDEO_DAILY_LIMIT_PER_IP, dailyLimitGlobal: VIDEO_DAILY_LIMIT_GLOBAL },
       projectModel: APP_MODEL,
     });
   });
@@ -757,31 +725,31 @@ Implementation requirements:
       return res.status(400).json({ error: 'Aspect ratio must be 16:9 (landscape) or 9:16 (portrait).' });
     }
     const durationSeconds = req.body?.duration === undefined ? VIDEO_DEFAULT_SECONDS : Number(req.body.duration);
-    if (!Number.isInteger(durationSeconds) || durationSeconds < 3 || durationSeconds > 15) {
-      return res.status(400).json({ error: 'Duration must be a whole number of seconds from 3 to 15.' });
+    if (!Number.isInteger(durationSeconds) || durationSeconds < 3 || durationSeconds > 5) {
+      return res.status(400).json({ error: 'Free-plan clips are 3 to 5 seconds long.' });
     }
-    const resolution = req.body?.resolution ?? '720p';
-    if (!VIDEO_RESOLUTIONS.includes(resolution)) {
-      return res.status(400).json({ error: 'Resolution must be 360p or 720p.' });
-    }
-    let image = null;
     if (req.body?.image !== undefined && req.body.image !== null) {
-      const { mimeType, data } = req.body.image;
-      const buffer = typeof data === 'string' ? Buffer.from(data, 'base64') : null;
-      const validSignature =
-        buffer &&
-        ((mimeType === 'image/png' && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) ||
-          (mimeType === 'image/jpeg' && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) ||
-          (mimeType === 'image/webp' && buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP'));
-      if (!validSignature || buffer.length > MAX_VIDEO_IMAGE_BYTES) {
-        return res.status(400).json({ error: 'The starting image must be a valid PNG, JPEG or WebP of 4 MB or less.' });
-      }
-      image = { mimeType, data };
+      return res.status(400).json({ error: 'Starting images are not supported by the free video plan.' });
     }
-    if (!ai) {
+    if (!videoAi) {
       return res.status(503).json({
-        error: 'AI video generation is unavailable: GEMINI_API_KEY is not configured on the server.',
+        error: 'AI video generation is unavailable: MAGIC_HOUR_API_KEY is not configured on the server.',
       });
+    }
+    if (videoAi.account) {
+      try {
+        const info = await videoAi.account();
+        const credits = Number(info?.credits);
+        const needed = durationSeconds * MAGIC_HOUR_CREDITS_PER_SECOND;
+        if (Number.isFinite(credits) && credits < needed) {
+          return res.status(402).json({
+            error: `Not enough Magic Hour credits: this clip needs about ${needed} and the account has ${credits}. Vox never buys credits; claim free daily credits in your Magic Hour account.`,
+          });
+        }
+      } catch (err) {
+        console.error('[Vox Video Account Error]', err?.status || '', err?.message || err);
+        return res.status(502).json({ error: 'Could not check the Magic Hour account (is MAGIC_HOUR_API_KEY valid?).' });
+      }
     }
     if (!checkGlobalVideoLimit(res)) return;
     if (!checkGenerationLimit(req, res, 'video')) return;
@@ -819,11 +787,9 @@ Implementation requirements:
       let operation;
       try {
         operation = await videoAi.models.generateVideos({
-          model: VIDEO_MODEL,
           source: {
             prompt: prompt.trim(),
-            ...(image ? { image } : {}),
-            config: { aspectRatio, durationSeconds, resolution },
+                        config: { aspectRatio, durationSeconds },
           },
         });
         const deadline = Date.now() + VIDEO_GENERATION_TIMEOUT_MS;
@@ -843,24 +809,19 @@ Implementation requirements:
       if (clientClosed) return;
       if (operation.error) {
         console.error('[Vox Video Operation Error]', operation.error);
-        const quotaError =
-          Number(operation.error.code) === 429 ||
-          /quota|resource exhausted/i.test(String(operation.error.message || ''));
-        const blocked = /safety|blocked|policy|prohibited/i.test(String(operation.error.message || ''));
+        const text = String(operation.error.message || '');
         sendEvent({
           type: 'error',
-          error: quotaError
-            ? 'Google AI video quota reached for this API key. Check usage and billing at ai.google.dev, then try again.'
-            : blocked
-              ? 'Google declined this prompt or image under its safety policy. Try rephrasing it.'
-              : 'Google could not complete this video. Try a simpler prompt or another image.',
+          error: /safety|blocked|policy|prohibited|moderat/i.test(text)
+            ? 'Magic Hour declined this prompt under its content policy. Try rephrasing it.'
+            : `Magic Hour could not complete this video: ${text.replace(/\s+/g, ' ').slice(0, 300) || 'unknown error'}`,
         });
         return;
       }
 
       const video = operation.response?.generatedVideos?.[0];
       if (!video) {
-        sendEvent({ type: 'error', error: 'Gemini did not return a video. Try a different prompt.' });
+        sendEvent({ type: 'error', error: 'Magic Hour did not return a video. Try a different prompt.' });
         return;
       }
 
@@ -886,21 +847,21 @@ Implementation requirements:
       console.error('[Vox Video Generation Error]', err?.message || err);
       const status = Number(err?.status || err?.code);
       const upstream = String(err?.message || '')
-        .replace(/AIza[0-9A-Za-z_-]{20,}/g, '[redacted]')
+        .replace(/(mhk|sk|key)[-_][0-9A-Za-z_-]{12,}/gi, '[redacted]')
         .slice(0, 400);
       const message =
         status === 401 || status === 403
-          ? 'Google rejected the request. Real AI video (Gemini Omni) requires a valid GEMINI_API_KEY from a billing-enabled (paid-tier) Google project; free-tier keys cannot generate video.'
-          : status === 404
-            ? `Video model "${VIDEO_MODEL}" is unavailable to this API key. Set GEMINI_VIDEO_MODEL to a supported video model.`
+          ? 'Magic Hour rejected the API key or the free plan does not allow this request. Check MAGIC_HOUR_API_KEY.'
+          : status === 402
+            ? 'Magic Hour reports not enough credits. Vox never buys credits; claim free daily credits in your Magic Hour account.'
             : status === 429
-              ? 'Google AI video quota or rate limit reached for this API key. Try again later or check billing and limits.'
-              : status === 400
-                ? 'Google rejected this video request (invalid prompt, image or settings). Try changing it.'
+              ? 'Magic Hour rate limit reached. Try again later.'
+              : status === 400 || status === 422
+                ? 'Magic Hour rejected this video request (invalid prompt or settings).'
                 : 'Video generation failed. Please try again.';
       sendEvent({
         type: 'error',
-        error: upstream && status ? `${message} Google said (HTTP ${status}): ${upstream}` : message,
+        error: upstream && status ? `${message} Magic Hour said (HTTP ${status}): ${upstream}` : message,
       });
     } finally {
       if (!res.writableEnded) res.end();

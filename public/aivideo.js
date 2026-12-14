@@ -1,4 +1,4 @@
-/* Vox AI video: real AI-generated footage via the server's /api/media/video (Gemini Omni). */
+/* Vox AI video: real AI-generated footage via the server's /api/media/video (Magic Hour). */
 (function () {
   'use strict';
   const root = document.getElementById('aiVideo');
@@ -6,44 +6,11 @@
   const $ = (id) => root.querySelector(`#${id}`);
   const els = {
     prompt: $('avPrompt'), aspect: $('avAspect'), duration: $('avDuration'), resolution: $('avResolution'),
-    image: $('avImage'), imageClear: $('avImageClear'), imagePreview: $('avImagePreview'),
     stageTitle: $('avStageTitle'), track: $('avTrack'), time: $('avTime'), status: $('avStatus'),
     create: $('avCreate'), cancel: $('avCancel'), close: $('avClose'),
   };
-  const MAX_IMAGE_BYTES = 4 * 1024 * 1024;
-  let image = null;
   let abort = null;
   let onDone = null;
-
-  const fileToBase64 = (file) =>
-    new Promise((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => resolve(String(reader.result).split(',')[1]);
-      reader.onerror = () => reject(new Error('The image could not be read.'));
-      reader.readAsDataURL(file);
-    });
-
-  const setImage = async (file) => {
-    els.status.textContent = '';
-    if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type) || file.size > MAX_IMAGE_BYTES) {
-      els.image.value = '';
-      els.status.textContent = 'Use a PNG, JPEG or WebP image of 4 MB or less.';
-      return;
-    }
-    image = { mimeType: file.type, data: await fileToBase64(file) };
-    els.imagePreview.src = `data:${file.type};base64,${image.data}`;
-    els.imagePreview.hidden = false;
-    els.imageClear.hidden = false;
-  };
-  const clearImage = () => {
-    image = null;
-    els.image.value = '';
-    els.imagePreview.hidden = true;
-    els.imageClear.hidden = true;
-  };
-  els.image.addEventListener('change', () => setImage(els.image.files[0]));
-  els.imageClear.addEventListener('click', clearImage);
 
   const fmt = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
   const setBusy = (busy) => {
@@ -85,7 +52,6 @@
           aspectRatio: els.aspect.value,
           duration: Number(els.duration.value),
           resolution: els.resolution.value,
-          ...(image ? { image } : {}),
         }),
         signal: abort.signal,
       });
@@ -122,7 +88,7 @@
         throw new Error(data.error || `Video download failed (${file.status})`);
       }
       const blob = new Blob([await file.blob()], { type: 'video/mp4' });
-      const result = { url: URL.createObjectURL(blob), prompt, aspectRatio: els.aspect.value, fromImage: Boolean(image) };
+      const result = { url: URL.createObjectURL(blob), prompt, aspectRatio: els.aspect.value };
       const done = onDone;
       abort = null;
       close();

@@ -456,7 +456,7 @@
           <h2>AI video generator</h2>
           <button id="avClose" type="button" class="vs-x" aria-label="Close">&times;</button>
         </div>
-        <p class="vs-note">Generates real AI footage with Google Gemini Omni (clips of 3 to 15 seconds, with sound). It runs on Google's servers and needs a billing-enabled Gemini API key on the server; Google charges roughly $0.07 per second at 720p. Generation takes about 1 to 5 minutes.</p>
+        <p class="vs-note">Generates real AI footage with Magic Hour (LTX 2.5 model, 480p, with sound) on its free plan. Clips are 3 to 5 seconds and the site has a very small daily quota. Free exports may carry a Magic Hour watermark and are for personal, non-commercial use. Generation takes about 1 to 5 minutes.</p>
         <div class="vs-body">
           <div class="vs-controls">
             <label>Describe the video
@@ -472,26 +472,16 @@
               <label>Length
                 <select id="avDuration">
                   <option value="3">3 seconds</option>
+                  <option value="4">4 seconds</option>
                   <option value="5" selected>5 seconds</option>
-                  <option value="8">8 seconds</option>
-                  <option value="10">10 seconds</option>
-                  <option value="15">15 seconds</option>
                 </select>
               </label>
               <label>Quality
                 <select id="avResolution">
-                  <option value="720p" selected>720p</option>
-                  <option value="360p">360p (cheaper, faster)</option>
+                  <option value="480p" selected>480p (free plan)</option>
                 </select>
               </label>
             </div>
-            <div class="vs-images">
-              <label class="vs-upload">Starting image (optional, image-to-video)
-                <input id="avImage" type="file" accept="image/png,image/jpeg,image/webp" />
-              </label>
-              <button id="avImageClear" type="button" class="vs-link" hidden>Remove image</button>
-            </div>
-            <img id="avImagePreview" class="av-image-preview" alt="Starting image preview" hidden />
           </div>
           <div class="vs-preview">
             <div class="av-stage" id="avStage" aria-live="polite">
