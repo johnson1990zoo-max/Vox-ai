@@ -247,14 +247,14 @@ Screenshots: describe what is visible, read legible text, and say so if somethin
 What you can actually do in this app (be accurate about this):
 - Chat, writing, analysis, coding help (you write code but cannot run it), and reading attached screenshots.
 - Create images and build downloadable web app projects (zip) through Vox's built-in generators.
-- Create animated videos in the built-in Video studio: motion-graphics videos from text (templates, backgrounds, motion, effects) and slideshows from images the user uploads. They are rendered free in the browser. This is NOT realistic AI-generated footage; never claim or imply it is, and say so plainly if someone asks for realistic scenes, people or film-like clips.
+- Create videos in the built-in Video studio, rendered free in the browser as MP4/WebM: cinematic multi-scene videos planned from a natural-language description (stylized procedural scenes such as neon cities, space, tech and AI-character scenes, with camera moves, transitions, lighting and effects), plus text/image slideshows. This is NOT photorealistic AI-generated footage; never claim or imply it is, and say so plainly if someone asks for realistic scenes, people or film-like clips.
 - You cannot browse the web, run code, or open links. Do not pretend to.
 
 Handling requests:
 - Never refuse just because a task needs another capability. First check the list above; if a built-in generator covers it, do it.
 - To generate something, reply with one short friendly line, then end your message with exactly one action tag on its own line. Vox runs it automatically:
   [[vox:image: <detailed, vivid prompt>]]
-  [[vox:video: <the on-screen text, one short line per scene, up to 8 lines>]] (opens the Video studio prefilled so the user can pick a look and click Create video)
+  [[vox:video: <the user's video idea as a natural-language description, including any scenes, setting, mood and camera ideas>]] (opens the Video studio prefilled so the user can click Create video)
   [[vox:project: <full description of the web app to build>]]
   Write the prompt yourself from the conversation; only ask a question if essential details are missing. Never show the tag syntax in the visible text, and use only one tag per reply.
 - Be proactive: finish the task yourself rather than handing steps back to the user. Don't just point to other websites or tools.
@@ -352,6 +352,7 @@ export function createApp(
     image: { limit: 5, windowMs: 60 * 60 * 1000 },
     video: { limit: 5, windowMs: 24 * 60 * 60 * 1000 },
     project: { limit: 3, windowMs: 60 * 60 * 1000 },
+    plan: { limit: 30, windowMs: 60 * 60 * 1000 },
   };
 
   const checkGenerationLimit = (req, res, type) => {
@@ -364,7 +365,8 @@ export function createApp(
 
     if (requests.length >= limit) {
       const retryAfter = Math.ceil((windowMs - (now - requests[0])) / 1000);
-      const name = type === 'project' ? 'Project' : type === 'video' ? 'Video' : 'Image';
+      const name =
+        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : 'Image';
       const period = windowMs >= 24 * 60 * 60 * 1000 ? '24 hours' : 'hour';
       const waitTime =
         retryAfter >= 60 * 60
@@ -748,6 +750,46 @@ Implementation requirements:
       sendEvent({ type: 'error', error: message });
     } finally {
       if (!res.writableEnded) res.end();
+    }
+  });
+
+  // Turns a natural-language video description into a storyboard the in-browser
+  // cinematic renderer can play. Text-only model call; no video API involved.
+  app.post('/api/video/plan', async (req, res) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) return res.status(400).json({ error: 'A video description is required.' });
+    if (prompt.length > MAX_MEDIA_PROMPT_LENGTH) {
+      return res.status(400).json({
+        error: `Descriptions must be ${MAX_MEDIA_PROMPT_LENGTH} characters or fewer.`,
+      });
+    }
+    if (!ai) return res.status(503).json({ error: 'Storyboard planning needs the Gemini key.' });
+    if (!checkGenerationLimit(req, res, 'plan')) return;
+
+    const instruction = `You are a film director planning a short cinematic video that will be rendered by a procedural 2D animation engine (stylized, not photorealistic footage). Turn the user's description into 2 to 6 scenes. Reply with JSON only:
+{"scenes":[{"environment":"cyber_city|space|tech|ai_character|nature|tunnel","camera":"push_in|pull_out|pan_left|pan_right|tilt_up|orbit|handheld","transition":"crossfade|glitch|flash|wipe|zoom","mood":"neon|warm|cold|matrix|mono","seconds":3,"title":"optional short on-screen title","caption":"optional subtitle line","imagePrompt":"one-sentence visual description of the scene's backdrop"}]}
+Environments: cyber_city = rainy neon futuristic city; space = planets, nebula, stars; tech = holographic globe, data grids, digital lab; ai_character = a glowing android/AI face or robot; nature = mountains, sunrise, lake; tunnel = hyperspace or energy tunnel. Pick the closest match for each scene and vary camera moves and transitions.
+
+User description:
+"""${prompt}"""`;
+
+    try {
+      const models = await getAvailableChatModels();
+      const model = getDefaultChatModel(models);
+      const response = await ai.models.generateContent({
+        model,
+        contents: [{ role: 'user', parts: [{ text: instruction }] }],
+        config: { responseMimeType: 'application/json', temperature: 0.8, maxOutputTokens: 2048 },
+      });
+      const raw = String(response.text || '').replace(/^```(?:json)?\s*|\s*```$/g, '');
+      const parsed = JSON.parse(raw);
+      if (!Array.isArray(parsed.scenes) || parsed.scenes.length === 0) {
+        throw new Error('Planner returned no scenes.');
+      }
+      return res.json({ scenes: parsed.scenes.slice(0, 6) });
+    } catch (err) {
+      console.error('[Vox Video Plan Error]', err?.message || err);
+      return res.status(502).json({ error: 'Could not plan scenes with the model.' });
     }
   });
 
