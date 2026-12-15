@@ -8,6 +8,8 @@ import { deflateRawSync } from 'node:zlib';
 import express from 'express';
 import helmet from 'helmet';
 import { GoogleGenAI } from '@google/genai';
+import { createJobStore, decodeImage, normalizeOptions, publicJob, runStudioJob } from './studio/pipeline.js';
+
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -247,7 +249,7 @@ Screenshots: describe what is visible, read legible text, and say so if somethin
 What you can actually do in this app (be accurate about this):
 - Chat, writing, analysis, coding help (you write code but cannot run it), and reading attached screenshots.
 - Create images and build downloadable web app projects (zip) through Vox's built-in generators.
-- Create videos in the built-in Video studio, rendered free in the browser as MP4/WebM: cinematic multi-scene videos planned from a natural-language description (stylized procedural scenes such as neon cities, space, tech and AI-character scenes, with camera moves, transitions, lighting and effects), plus text/image slideshows. This is NOT photorealistic AI-generated footage; never claim or imply it is, and say so plainly if someone asks for realistic scenes, people or film-like clips.
+- Create videos in the built-in Video studio. Its default AI video mode writes a storyboard (scenes, camera, lighting, transitions), generates each scene with a real open text-to-video / image-to-video model (LTX-Video via free Hugging Face GPUs), and edits it into an MP4 with camera moves, color grading, transitions, music, sound effects and subtitles in 16:9, 9:16 or 1:1, up to 1080p (upscaled from a lower native resolution). Clips are short (a few seconds per scene) and quality is that of a small open model, not Veo or Sora; free GPU quota can run out, in which case the studio says so. A second, instant mode renders stylized procedural scenes in the browser (not photorealistic), and there is a text/image slideshow mode.
 - You cannot browse the web, run code, or open links. Do not pretend to.
 
 Handling requests:
@@ -353,6 +355,7 @@ export function createApp(
     video: { limit: 5, windowMs: 24 * 60 * 60 * 1000 },
     project: { limit: 3, windowMs: 60 * 60 * 1000 },
     plan: { limit: 30, windowMs: 60 * 60 * 1000 },
+    studio: { limit: 10, windowMs: 24 * 60 * 60 * 1000 },
   };
 
   const checkGenerationLimit = (req, res, type) => {
@@ -366,7 +369,7 @@ export function createApp(
     if (requests.length >= limit) {
       const retryAfter = Math.ceil((windowMs - (now - requests[0])) / 1000);
       const name =
-        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : 'Image';
+        type === 'project' ? 'Project' : type === 'video' ? 'Video' : type === 'plan' ? 'Storyboard' : type === 'studio' ? 'AI video' : 'Image';
       const period = windowMs >= 24 * 60 * 60 * 1000 ? '24 hours' : 'hour';
       const waitTime =
         retryAfter >= 60 * 60
@@ -470,6 +473,7 @@ export function createApp(
   );
 
   app.use('/api/chat', express.json({ limit: '24mb' }));
+  app.use('/api/studio/jobs', express.json({ limit: '12mb' }));
   app.use(express.json({ limit: '1mb' }));
   app.use(express.static(path.join(__dirname, 'public')));
 
@@ -1029,6 +1033,50 @@ User description:
         res.end();
       }
     }
+  });
+
+  // ---- AI video studio: storyboard -> real video models -> FFmpeg edit -> MP4 ----
+  const studioJobs = createJobStore();
+  app.post('/api/studio/jobs', async (req, res) => {
+    const prompt = typeof req.body?.prompt === 'string' ? req.body.prompt.trim() : '';
+    if (!prompt) return res.status(400).json({ error: 'Describe the video you want first.' });
+    if (prompt.length > MAX_MEDIA_PROMPT_LENGTH) {
+      return res.status(400).json({ error: `Descriptions must be ${MAX_MEDIA_PROMPT_LENGTH} characters or fewer.` });
+    }
+    if (req.body?.image && !decodeImage(req.body.image)) {
+      return res.status(400).json({ error: 'The image could not be read (use PNG, JPEG or WebP under 8 MB).' });
+    }
+    if (studioJobs.activeCount() >= 2) {
+      return res.status(429).json({ error: 'The video studio is busy with other videos. Try again in a few minutes.' });
+    }
+    if (!checkGenerationLimit(req, res, 'studio')) return;
+    const job = studioJobs.create();
+    let model = null;
+    if (ai) {
+      try { model = getDefaultChatModel(await getAvailableChatModels()); } catch { model = null; }
+    }
+    runStudioJob(job, {
+      prompt,
+      options: normalizeOptions(req.body?.options),
+      image: decodeImage(req.body?.image),
+      ai,
+      model,
+    });
+    return res.status(202).json({ id: job.id });
+  });
+
+  app.get('/api/studio/jobs/:id', (req, res) => {
+    const job = studioJobs.get(req.params.id);
+    if (!job) return res.status(404).json({ error: 'This video job has expired.' });
+    return res.json(publicJob(job));
+  });
+
+  app.get('/api/studio/jobs/:id/video', (req, res) => {
+    const job = studioJobs.get(req.params.id);
+    if (!job || job.status !== 'done') return res.status(404).json({ error: 'This video is not available.' });
+    res.setHeader('Content-Type', 'video/mp4');
+    res.setHeader('Content-Disposition', 'inline; filename="vox-video.mp4"');
+    return res.sendFile(job.file, { acceptRanges: true });
   });
 
   app.get('*', (_req, res) => {
