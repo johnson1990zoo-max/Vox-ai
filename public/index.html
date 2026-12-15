@@ -392,13 +392,51 @@
           <h2>Video studio</h2>
           <button id="vsClose" type="button" class="vs-x" aria-label="Close">&times;</button>
         </div>
-        <p class="vs-note">Free videos rendered in your browser. Cinematic mode builds stylized, procedurally animated scenes (cities, space, tech, AI characters) with camera moves, transitions and lighting. It is not photorealistic AI-generated footage.</p>
+        <p class="vs-note" id="vsNote">AI video: Vox writes a storyboard, generates every scene with a real open video model (LTX-Video, free), then edits it with camera moves, color grading, transitions, music, sound effects and subtitles into an MP4. A video takes a few minutes.</p>
         <div class="vs-modes" role="tablist">
-          <label><input type="radio" name="vsMode" value="cinematic" checked /> Cinematic scenes</label>
+          <label><input type="radio" name="vsMode" value="ai" checked /> AI video (real models)</label>
+          <label><input type="radio" name="vsMode" value="cinematic" /> Stylized scenes (instant)</label>
           <label><input type="radio" name="vsMode" value="simple" /> Text &amp; images</label>
         </div>
         <div class="vs-body">
           <div class="vs-controls">
+            <label data-ai>Describe your video <small>(story, characters, setting, mood: Vox plans scenes, camera, lighting and transitions)</small>
+              <textarea id="vsAiPrompt" rows="5" placeholder="A lone samurai walks through a misty bamboo forest at dawn, then draws his sword as a rival appears, then they clash in a fast duel with sparks."></textarea>
+            </label>
+            <div class="vs-grid" data-ai>
+              <label>Style
+                <select id="vsAiStyle">
+                  <option value="cinematic">Cinematic</option>
+                  <option value="realistic">Realistic</option>
+                  <option value="anime">Anime</option>
+                  <option value="action">Action</option>
+                </select>
+              </label>
+              <label>Quality
+                <select id="vsAiQuality"><option value="1080p">1080p</option><option value="720p">720p (faster)</option></select>
+              </label>
+              <label>Scenes <span id="vsAiScenesLabel">4</span>
+                <input id="vsAiScenes" type="range" min="1" max="8" step="1" value="4" />
+              </label>
+              <label>Color grade
+                <select id="vsAiGrade">
+                  <option value="">Auto for style</option>
+                  <option value="teal_orange">Teal &amp; orange</option>
+                  <option value="warm">Warm film</option>
+                  <option value="cold">Cold</option>
+                  <option value="noir">Noir</option>
+                  <option value="natural">Natural</option>
+                  <option value="anime">Vivid anime</option>
+                </select>
+              </label>
+            </div>
+            <div class="vs-checks" data-ai>
+              <label><input id="vsAiMusic" type="checkbox" checked /> Music</label>
+              <label><input id="vsAiSfx" type="checkbox" checked /> Sound effects</label>
+              <label><input id="vsAiSubs" type="checkbox" checked /> Subtitles</label>
+              <label><input id="vsAiTitles" type="checkbox" checked /> Title overlays</label>
+              <label><input id="vsAiBars" type="checkbox" /> Cinema bars (16:9)</label>
+            </div>
             <label data-cine>Describe your video <small>(scenes, setting, mood, camera: Vox plans the storyboard)</small>
               <textarea id="vsPrompt" rows="5" placeholder="A rainy neon cyberpunk city at night, then an AI android awakens in a glowing tech lab, then a hyperspace jump to a distant ringed planet."></textarea>
             </label>
@@ -452,18 +490,18 @@
                   <option value="1:1">Square 1:1</option>
                 </select>
               </label>
-              <label>Length <span id="vsDurationLabel">8s</span>
+              <label data-nonai>Length <span id="vsDurationLabel">8s</span>
                 <input id="vsDuration" type="range" min="3" max="30" step="1" value="8" />
               </label>
             </div>
-            <div class="vs-checks">
+            <div class="vs-checks" data-nonai>
               <label data-simple><input id="vsSparkles" type="checkbox" checked /> Sparkles</label>
               <label data-simple><input id="vsGlow" type="checkbox" checked /> Glow</label>
               <label><input id="vsVignette" type="checkbox" checked /> Vignette</label>
               <label><input id="vsGrain" type="checkbox" /> Film grain</label>
             </div>
             <div class="vs-images">
-              <label class="vs-upload">Add images (Ken Burns slideshow)
+              <label class="vs-upload">Add images (AI mode: animates the first image; other modes: slideshow)
                 <input id="vsFiles" type="file" accept="image/*" multiple />
               </label>
               <span id="vsFileInfo">No images added</span>
@@ -472,6 +510,7 @@
           </div>
           <div class="vs-preview">
             <canvas id="vsCanvas" width="1280" height="720"></canvas>
+            <video id="vsResult" class="vs-result" controls playsinline hidden></video>
             <ol id="vsBoard" class="vs-board" hidden></ol>
             <progress id="vsProgress" max="1" value="0" hidden></progress>
             <p id="vsStatus" class="vs-status" role="status"></p>

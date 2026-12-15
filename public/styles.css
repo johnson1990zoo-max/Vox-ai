@@ -269,6 +269,8 @@ body.video-studio-open { overflow: hidden; }
 .vs-images .vs-upload { margin: 0; }
 .vs-link { border: 0; background: none; color: var(--blue); cursor: pointer; font: inherit; }
 .vs-preview canvas { display: block; width: 100%; max-height: 52vh; object-fit: contain; border-radius: 12px; background: #000; }
+.vs-result { display: block; width: 100%; max-height: 52vh; border-radius: 12px; background: #000; }
+.vs-result[hidden], .vs-preview canvas[hidden] { display: none; }
 .vs-preview progress { width: 100%; margin-top: 8px; }
 .vs-status { min-height: 1.2em; margin: 8px 0; color: var(--text-secondary); font-size: 0.82rem; }
 .vs-actions { display: flex; justify-content: flex-end; gap: 10px; }
@@ -281,3 +283,4 @@ body.video-studio-open { overflow: hidden; }
 .vs-modes label { display: inline-flex; align-items: center; gap: 6px; cursor: pointer; }
 .vs-board { margin: 8px 0 0; padding-left: 18px; font-size: 0.76rem; color: var(--text-muted); max-height: 110px; overflow: auto; }
 [data-simple][hidden], [data-cine][hidden] { display: none !important; }
+.vs-panel [hidden] { display: none !important; }

@@ -559,3 +559,26 @@ test('video planner returns a storyboard from the model and reports failures', a
   const noKey = await startTestServer(t);
   assert.equal((await postJson(`${noKey}/api/video/plan`, { prompt: 'x' })).status, 503);
 });
+
+test('studio storyboard normalizes scenes and builds camera/lighting prompts', async () => {
+  const { normalizeStoryboard, buildScenePrompt } = await import('./studio/storyboard.js');
+  const board = normalizeStoryboard({
+    style: 'anime', mood: 'epic', characters: [{ name: 'Aki', description: 'girl with red scarf' }],
+    scenes: [{ description: 'Aki runs', shot: 'bogus', camera: 'tracking', lighting: 'sunset', characters: ['Aki'], seconds: 99, transition: 'nope' }],
+  }, { prompt: 'x' });
+  assert.equal(board.style, 'anime');
+  assert.equal(board.scenes[0].shot, 'wide');
+  assert.equal(board.scenes[0].seconds, 6);
+  assert.equal(board.scenes[0].transition, 'dissolve');
+  const prompt = buildScenePrompt(board, board.scenes[0]);
+  assert.match(prompt, /anime/i);
+  assert.match(prompt, /Aki: girl with red scarf/);
+  assert.match(prompt, /tracking shot/i);
+  assert.match(prompt, /Lighting: sunset/);
+});
+
+test('studio job API validates input and reports missing jobs', async (t) => {
+  const base = await startTestServer(t);
+  assert.equal((await postJson(`${base}/api/studio/jobs`, { prompt: '  ' })).status, 400);
+  assert.equal((await fetch(`${base}/api/studio/jobs/nope`)).status, 404);
+});

@@ -455,15 +455,29 @@
       canvas: $('vsCanvas'), status: $('vsStatus'), progress: $('vsProgress'),
       create: $('vsCreate'), cancel: $('vsCancel'), close: $('vsClose'),
       prompt: $('vsPrompt'), letterbox: $('vsLetterbox'), aiBackdrops: $('vsAiBackdrops'),
-      board: $('vsBoard'),
+      board: $('vsBoard'), result: $('vsResult'),
+      aiPrompt: $('vsAiPrompt'), aiStyle: $('vsAiStyle'), aiQuality: $('vsAiQuality'),
+      aiScenes: $('vsAiScenes'), aiScenesLabel: $('vsAiScenesLabel'), aiGrade: $('vsAiGrade'),
+      aiMusic: $('vsAiMusic'), aiSfx: $('vsAiSfx'), aiSubs: $('vsAiSubs'), aiTitles: $('vsAiTitles'), aiBars: $('vsAiBars'),
+      note: $('vsNote'),
     };
     const modeInputs = root.querySelectorAll('input[name="vsMode"]');
-    const currentMode = () => root.querySelector('input[name="vsMode"]:checked')?.value || 'cinematic';
+    const currentMode = () => root.querySelector('input[name="vsMode"]:checked')?.value || 'ai';
     const applyMode = () => {
-      const cine = currentMode() === 'cinematic';
-      root.querySelectorAll('[data-simple]').forEach((el) => { el.hidden = cine; });
-      root.querySelectorAll('[data-cine]').forEach((el) => { el.hidden = !cine; });
-      els.board.hidden = !cine || els.board.children.length === 0;
+      const mode = currentMode();
+      root.querySelectorAll('[data-simple]').forEach((el) => { el.hidden = mode !== 'simple'; });
+      root.querySelectorAll('[data-cine]').forEach((el) => { el.hidden = mode !== 'cinematic'; });
+      root.querySelectorAll('[data-ai]').forEach((el) => { el.hidden = mode !== 'ai'; });
+      root.querySelectorAll('[data-nonai]').forEach((el) => { el.hidden = mode === 'ai'; });
+      els.board.hidden = els.board.children.length === 0 || mode === 'simple';
+      els.note.hidden = mode !== 'ai';
+      els.create.onclick = null;
+      els.create.disabled = state.rendering;
+      els.result.hidden = true;
+      els.canvas.hidden = false;
+      els.create.textContent = mode === 'ai' ? 'Generate AI video' : 'Create video';
+      state.previewId += 1;
+      if (!root.hidden) startPreview();
     };
     modeInputs.forEach((input) => input.addEventListener('change', () => { applyMode(); }));
 
@@ -500,6 +514,18 @@
       const t0 = performance.now();
       const loop = () => {
         if (id !== state.previewId || state.rendering || root.hidden) return;
+        if (currentMode() === 'ai') {
+          const [aw, ah] = ASPECTS[els.aspect.value];
+          if (els.canvas.width !== aw || els.canvas.height !== ah) { els.canvas.width = aw; els.canvas.height = ah; }
+          const c = els.canvas.getContext('2d');
+          const g = c.createLinearGradient(0, 0, aw, ah);
+          g.addColorStop(0, '#0b1020'); g.addColorStop(1, '#1b1140');
+          c.fillStyle = g; c.fillRect(0, 0, aw, ah);
+          c.fillStyle = 'rgba(255,255,255,0.75)'; c.textAlign = 'center';
+          c.font = `600 ${Math.round(Math.min(aw, ah) * 0.05)}px system-ui, sans-serif`;
+          c.fillText('Your AI-generated video appears here', aw / 2, ah / 2);
+          return;
+        }
         const config = normalizeConfig(currentConfig());
         const scenes = config.mode === 'cinematic' ? null : buildScenes(config);
         const [w, h] = ASPECTS[config.aspect];
@@ -514,6 +540,8 @@
       requestAnimationFrame(loop);
     }
 
+    els.aspect.addEventListener('change', () => { if (currentMode() === 'ai') { state.previewId += 1; startPreview(); } });
+    els.aiScenes.addEventListener('input', () => { els.aiScenesLabel.textContent = els.aiScenes.value; });
     els.duration.addEventListener('input', () => {
       els.durationLabel.textContent = `${els.duration.value}s`;
     });
@@ -610,7 +638,93 @@
       els.board.hidden = false;
     }
 
+    const imageToJpeg = (img) => {
+      const scale = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+      const c = document.createElement('canvas');
+      c.width = Math.round(img.naturalWidth * scale); c.height = Math.round(img.naturalHeight * scale);
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      return c.toDataURL('image/jpeg', 0.9).split(',')[1];
+    };
+
+    async function createAiVideo() {
+      const prompt = els.aiPrompt.value.trim();
+      if (!prompt) { els.status.textContent = 'Describe the video you want first.'; return; }
+      state.rendering = true;
+      state.abort = new AbortController();
+      els.create.disabled = true;
+      els.progress.hidden = false;
+      els.progress.value = 0;
+      els.result.hidden = true;
+      els.canvas.hidden = false;
+      const signal = state.abort.signal;
+      try {
+        const body = {
+          prompt,
+          options: {
+            style: els.aiStyle.value, aspect: els.aspect.value, quality: els.aiQuality.value,
+            sceneCount: Number(els.aiScenes.value), grade: els.aiGrade.value || null,
+            music: els.aiMusic.checked, sfx: els.aiSfx.checked, subtitles: els.aiSubs.checked,
+            overlays: els.aiTitles.checked, letterbox: els.aiBars.checked,
+          },
+        };
+        if (state.images[0]) body.image = { mimeType: 'image/jpeg', data: imageToJpeg(state.images[0]) };
+        const start = await fetch('/api/studio/jobs', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal,
+        });
+        const started = await start.json().catch(() => ({}));
+        if (!start.ok) throw new Error(started.error || 'Could not start the video.');
+        let job;
+        for (;;) {
+          await new Promise((resolve) => setTimeout(resolve, 3000));
+          if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+          const poll = await fetch(`/api/studio/jobs/${started.id}`, { signal });
+          job = await poll.json().catch(() => ({}));
+          if (!poll.ok) throw new Error(job.error || 'Lost track of the video job.');
+          els.progress.value = job.progress || 0;
+          els.status.textContent = job.message || '';
+          if (job.storyboard) {
+            els.board.replaceChildren();
+            job.storyboard.scenes.forEach((scene, i) => {
+              const li = document.createElement('li');
+              const st = job.scenes?.[i]?.status || 'queued';
+              li.textContent = `${st === 'generated' ? '✓' : st === 'generating' ? '…' : '·'} ${scene.shot.replace('_', ' ')}, ${scene.camera.replace('_', ' ')}: ${scene.description}`;
+              els.board.appendChild(li);
+            });
+            els.board.hidden = false;
+          }
+          if (job.status === 'done') break;
+          if (job.status === 'error') throw new Error(job.error || 'Video generation failed.');
+        }
+        els.status.textContent = 'Downloading your video…';
+        const file = await fetch(job.url, { signal });
+        if (!file.ok) throw new Error('The finished video could not be downloaded.');
+        const blob = await file.blob();
+        const url = URL.createObjectURL(blob);
+        els.status.textContent = 'Done.';
+        els.canvas.hidden = true;
+        els.result.src = url;
+        els.result.hidden = false;
+        els.result.play?.().catch(() => {});
+        const done = state.onDone;
+        const label = prompt;
+        // keep the studio open so the result can be previewed, then hand it to the chat
+        const finish = () => { close(); done?.({ blob, ext: 'mp4', url, text: label, cinematic: 'ai' }); };
+        els.create.textContent = 'Add to chat';
+        els.create.disabled = false;
+        els.create.onclick = finish;
+        return;
+      } catch (err) {
+        els.status.textContent = err.name === 'AbortError' ? 'Cancelled.' : err.message || 'Video generation failed.';
+      } finally {
+        state.rendering = false;
+        els.progress.hidden = true;
+        if (!els.create.onclick) els.create.disabled = false;
+      }
+    }
+
     els.create.addEventListener('click', async () => {
+      if (els.create.onclick) return;
+      if (currentMode() === 'ai') return createAiVideo();
       const cine = currentMode() === 'cinematic';
       let config = currentConfig();
       if (cine ? !els.prompt.value.trim() && state.images.length === 0 : !config.text.trim() && config.images.length === 0) {
@@ -667,12 +781,14 @@
     });
 
     return {
-      open({ text, onDone, mode = 'cinematic' } = {}) {
+      open({ text, onDone, mode = 'ai' } = {}) {
         state.onDone = onDone;
+        els.create.onclick = null;
+        els.create.disabled = false;
         const radio = root.querySelector(`input[name="vsMode"][value="${mode}"]`);
         if (radio) radio.checked = true;
         if (typeof text === 'string' && text.trim()) {
-          (mode === 'cinematic' ? els.prompt : els.text).value = text.trim();
+          (mode === 'ai' ? els.aiPrompt : mode === 'cinematic' ? els.prompt : els.text).value = text.trim();
         }
         applyMode();
         els.status.textContent = '';
@@ -680,7 +796,7 @@
         root.hidden = false;
         document.body.classList.add('video-studio-open');
         startPreview();
-        (mode === 'cinematic' ? els.prompt : els.text).focus();
+        (mode === 'ai' ? els.aiPrompt : mode === 'cinematic' ? els.prompt : els.text).focus();
       },
     };
   }
